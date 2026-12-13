@@ -463,7 +463,7 @@ select option.miss{color:var(--fg3)}
     <div class="ver" id="verTag">—</div>
     <div class="verdate" id="verDate" data-nt></div>
     <button class="gh" id="langBtn" data-nt title="English / 繁體中文"
-            style="padding:3px 9px;font-size:12px;line-height:1.4">EN</button>
+            style="padding:3px 9px;font-size:12px;line-height:1.4">繁中</button>
     <button class="gh" id="themeBtn" type="button" data-nt aria-label="白天模式" aria-pressed="false" title="切換至白天模式">☾ 夜間模式</button>
     <div class="badge" id="envBadge">檢查瀏覽器支援中…</div>
     <a id="btnManual" href="manual.html" target="_blank" rel="noopener" title="在新分頁開啟操作手冊">操作手冊</a>
@@ -6554,7 +6554,7 @@ English / 繁體中文	English / Traditional Chinese
 
    使用者自己的文字（片段名稱、時間軸上的字幕）掛 data-nt，整段跳過。 */
 
-let LANG = 'en';
+let LANG = 'zh';
 try { const s = localStorage.getItem('nvpro.lang'); if (s === 'zh' || s === 'en') LANG = s; } catch (e) {}
 
 const _TRMAP = new Map();     // 正規化後的中文 → 英文
