@@ -409,7 +409,7 @@ select option.miss{color:var(--fg3)}
 /* Music library and optional sample project use the editor's theme tokens. */
 #muDialog,#demoDialog{max-width:94vw;max-height:90vh;padding:20px;border:1px solid var(--line);
  border-radius:16px;background:var(--bg2);color:var(--fg);overflow:auto}
-#muDialog{width:min(1040px,94vw)}#demoDialog{width:440px}
+#muDialog{width:min(1040px,94vw)}#demoDialog{width:min(780px,92vw)}
 #muDialog::backdrop,#demoDialog::backdrop{background:rgba(0,0,0,.7)}
 .mu-body{display:grid;grid-template-columns:minmax(0,1fr) 290px;gap:22px}
 .mu-browse{min-width:0}
@@ -428,6 +428,7 @@ select option.miss{color:var(--fg3)}
 #muPackDownload{color:var(--acc);text-align:center;font-size:13px;cursor:pointer}
 #muDialog [hidden]{display:none}
 #demoDialog p{color:var(--fg2);line-height:1.7}
+#demoDialog.single{width:min(440px,92vw)}
 #demoDialog .demo-notice{background:var(--bg3);color:var(--fg);border-left:4px solid var(--acc);padding:12px;border-radius:6px;font-size:15px}
 @media(max-width:760px){.mu-body{grid-template-columns:minmax(0,1fr) 240px;gap:12px}
  #muGrid{grid-template-columns:1fr}.mu-card{min-height:95px}}
@@ -487,7 +488,10 @@ select option.miss{color:var(--fg3)}
           <button class="gh" id="btnProjSave" title="儲存到瀏覽器（連素材一起）">儲存…</button>
           <button class="gh" id="btnProjSaveAs" title="另存成新的專案">另存</button>
         </div>
-        <button class="gh" id="btnExample" style="width:100%;margin-top:6px" title="載入附帶的示範專案，參考影片、字幕、動畫與配樂的搭配">開啟範例</button>
+        <div class="pbtns" style="margin-top:6px">
+          <button class="gh" id="btnExample" title="載入附帶的示範專案，參考影片、字幕、動畫與配樂的搭配">開啟範例</button>
+          <button class="gh" id="btnExample3min" title="載入可編輯的 3 分鐘專案《把一天還給自己》">3 分鐘範例</button>
+        </div>
         <button class="gh" id="btnCompat" style="width:100%;margin-top:6px">轉成相容格式</button>
       </div>
       <div class="ph">片段 <span class="spacer"></span><span id="clipCount" style="font-weight:400">0</span></div>
@@ -633,11 +637,14 @@ select option.miss{color:var(--fg3)}
     </aside>
   </div>
 </dialog>
-<dialog id="demoDialog" aria-labelledby="demoTitle" style="max-width:780px;width:92vw">
+<dialog id="demoDialog" aria-labelledby="demoTitle">
+  <h3 id="demoLongTitle" hidden>3 分鐘範例</h3>
+  <div id="demoPicker">
   <h3 id="demoTitle">開啟內建 20 大 Pro 實戰範例（各 60 秒）</h3>
   <p class="demo-notice"><strong>每組範例皆為完整 60 秒 720p 專案，內含影片、照片、動畫貼圖、標題、字幕與配樂，展示不同 Pro 進階特效組合。</strong></p>
   <div id="demoGrid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:10px;max-height:54vh;overflow-y:auto;margin:10px 0;padding-right:4px"></div>
   <p style="font-size:12px;color:var(--fg2);margin:4px 0">不必先新建專案。第一次按「儲存」或「另存」時，存成自己的 .nvproj 即可，內建範例不會被覆蓋。</p>
+  </div>
   <p id="demoStatus" role="status" aria-live="polite"></p>
   <div style="display:flex;justify-content:flex-end;gap:10px"><button id="demoCancel" class="gh">關閉</button><button id="demoStart" class="pri">載入選取範例</button></div>
 </dialog>
@@ -5410,6 +5417,11 @@ GIF 動畫會循環播放至動畫效果結束，預覽與匯出同步。	GIF an
 Lo-fi 爵士	Lo-fi & jazz
 電影氛圍	Cinematic atmosphere
 開啟範例	Open example
+3 分鐘範例	3-min example
+載入可編輯的 3 分鐘專案《把一天還給自己》	Load the editable 3-minute project “A Day to Myself”
+把一天還給自己	A Day to Myself
+正在載入「{name}」…（{part}/{parts}）	Loading “{name}”… ({part}/{parts})
+已載入範例：{name}（3 分鐘）	Loaded the 3-minute example “{name}”.
 載入範例	Load example
 開啟 720p 範例	Open 720p example
 此範例採用 720p 影片素材，方便快速載入；正式專案最高可設定為 4K。	This example uses 720p video for faster loading. Your own projects can be set up to 4K.
@@ -20017,10 +20029,19 @@ const EXAMPLE_PROJECTS = [
   }
 ];
 const EXAMPLE_PROJECT = EXAMPLE_PROJECTS[0];
+const THREE_MINUTE_EXAMPLE = {
+  "id": "ex3min",
+  "stem": "example-3min-d0f2488371",
+  "name": "把一天還給自己",
+  "durSec": 180,
+  "bytes": 74812432,
+  "sha256": "d0f2488371432244d87ada5e3bf636033b34b4695091702c4e27a94f95bd58b0",
+  "parts": 9
+};
 
 </script>
 <script>
-/* Explicitly opened built-in 60s Pro showcase examples; never replaces work on page load. */
+/* Explicitly opened built-in Pro showcase examples; never replaces work on page load. */
 const DEMO={file:null,files:{},selId:null,pending:null,busy:false,token:0,focus:null};
 function getExampleList(){
   return (typeof EXAMPLE_PROJECTS!=='undefined'&&Array.isArray(EXAMPLE_PROJECTS)&&EXAMPLE_PROJECTS.length)
@@ -20031,33 +20052,48 @@ function getSelectedExample(id){
   const target=id||DEMO.selId||list[0].id||list[0].stem;
   return list.find(x=>x.id===target||x.stem===target)||list[0];
 }
+// Keep script loading compatible with local file:// copies. A late callback
+// from a cancelled request must never resolve the next request.
 window.__nvExampleData=encoded=>{
-  const job=DEMO.pending;if(!job)return;
+  const job=DEMO.pending;
+  if(!job||job.script!==document.currentScript)return;
   try{
-    const ex=job.ex;
-    const raw=atob(encoded);
-    if(raw.length!==ex.bytes||raw.slice(0,7)!=='NVPROJ1')throw Error('Invalid example');
-    const fn=(ex.name||'NiVedit_Pro_範例練習')+'.nvproj';
-    job.finish(null,new File([Uint8Array.from(raw,c=>c.charCodeAt(0))],fn,{type:'application/octet-stream'}));
+    if(Uint8Array.fromBase64)return job.finish(null,Uint8Array.fromBase64(encoded));
+    const raw=atob(encoded),bytes=new Uint8Array(raw.length);
+    for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i);
+    job.finish(null,bytes);
   }catch(e){job.finish(e);}
 };
-function loadExampleFile(ex){
-  ex=ex||getSelectedExample();
+function loadExamplePart(stem){
+  return new Promise((resolve,reject)=>{
+    const script=document.createElement('script');
+    const timer=setTimeout(()=>finish(Error('Example load timeout')),45000);
+    function finish(error,bytes){
+      if(DEMO.pending?.script!==script)return;
+      clearTimeout(timer);script.remove();DEMO.pending=null;
+      if(error)reject(error);else resolve(bytes);
+    }
+    DEMO.pending={finish,script};
+    script.src=new URL('example-project/'+stem+'.js',document.baseURI).href;
+    script.onerror=()=>finish(Error('Example asset unavailable'));
+    script.onload=()=>finish(Error('Empty example asset'));
+    document.head.append(script);
+  });
+}
+async function loadExampleFile(ex=getSelectedExample()){
   const key=ex.id||ex.stem;
-  if(DEMO.files[key])return Promise.resolve(DEMO.files[key]);
-  let resolve,reject;const promise=new Promise((yes,no)=>{resolve=yes;reject=no;});
-  const script=document.createElement('script');
-  const timer=setTimeout(()=>finish(Error('Example load timeout')),45000);
-  function finish(error,file){
-    if(!DEMO.pending)return;
-    clearTimeout(timer);script.remove();DEMO.pending=null;
-    if(error)reject(error);else resolve(file);
+  if(DEMO.files[key])return DEMO.files[key];
+  const pieces=[],token=DEMO.token;
+  for(let part=1;part<=(ex.parts||1);part++){
+    if(ex.parts)$('#demoStatus').textContent=Lfmt('正在載入「{name}」…（{part}/{parts}）',
+      {name:L(ex.name),part,parts:ex.parts});
+    const bytes=await loadExamplePart(ex.stem+(ex.parts?'-'+part:''));
+    if(token!==DEMO.token)throw Error('Example cancelled');
+    pieces.push(bytes);
   }
-  DEMO.pending={finish,ex};
-  script.src=new URL('example-project/'+ex.stem+'.js',document.baseURI).href;
-  script.onerror=()=>finish(Error('Example asset unavailable'));
-  script.onload=()=>{if(DEMO.pending)finish(Error('Empty example asset'));};
-  document.head.append(script);return promise;
+  const file=new File(pieces,(ex.name||'NiVedit_Pro_範例練習')+'.nvproj',{type:'application/octet-stream'});
+  if(file.size!==ex.bytes||await file.slice(0,7).text()!=='NVPROJ1')throw Error('Invalid example');
+  return file;
 }
 function renderExampleCards(){
   const grid=$('#demoGrid');if(!grid)return;
@@ -20083,22 +20119,37 @@ function renderExampleCards(){
     card.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();pick();}};
   });
 }
-function showExampleProject(){
+function showExampleProject(single=false){
   if(DEMO.busy)return;
   DEMO.focus=document.activeElement;
+  const dialog=$('#demoDialog');
+  dialog.classList.toggle('single',single);
+  dialog.setAttribute('aria-labelledby',single?'demoLongTitle':'demoTitle');
+  $('#demoPicker').hidden=single;$('#demoLongTitle').hidden=!single;
+  $('#demoCancel').disabled=false;
+  $('#demoStart').disabled=false;
+  $('#demoStart').textContent=single?'載入範例':'載入選取範例';
+  if(single){
+    $('#demoStatus').textContent=_unsaved
+      ? '目前有未儲存的修改。載入範例會取代目前時間軸，請先關閉此視窗並儲存，或按載入範例繼續。'
+      : '';
+    dialog.showModal();$('#demoCancel').focus();
+    if(!_unsaved)openExampleProject();
+    return;
+  }
   renderExampleCards();
   $('#demoStatus').textContent=_unsaved
     ? '目前有未儲存的修改。載入範例會取代目前時間軸，請先關閉此視窗並儲存，或點選上方範例後載入。'
     : '請點選任一 60 秒 Pro 實戰範例，按「載入選取範例」（或雙擊卡片）即可開始體驗。';
-  $('#demoStart').hidden=false;$('#demoStart').disabled=false;$('#demoCancel').disabled=false;
   $('#demoDialog').showModal();$('#demoStart').focus();
 }
 async function openExampleProject(exId){
   if(DEMO.busy)return;
-  const ex=getSelectedExample(typeof exId==='string'?exId:null);
-  DEMO.selId=ex.id||ex.stem;
+  const single=$('#demoDialog').classList.contains('single');
+  const ex=single?THREE_MINUTE_EXAMPLE:getSelectedExample(typeof exId==='string'?exId:null);
+  if(!single)DEMO.selId=ex.id||ex.stem;
   setPlaying(false);DEMO.busy=true;const token=++DEMO.token,epoch=_gifEpoch;
-  $('#btnExample').disabled=true;$('#demoCancel').disabled=false;$('#demoStart').disabled=true;
+  $('#btnExample3min').disabled=$('#btnExample').disabled=true;$('#demoCancel').disabled=false;$('#demoStart').disabled=true;
   $('#demoStatus').textContent=Lfmt('正在載入「{name}」，請稍候…',{name:L(ex.name)});
   try{
     const file=await loadExampleFile(ex);
@@ -20111,19 +20162,21 @@ async function openExampleProject(exId){
     if($('#demoDialog').open)$('#demoDialog').close();
     await projImportFile(file);
     if(!$('#mask').classList.contains('on')){
+      if(single)fitZoom();
       seekTo(0);
       markSaved();
-      toast(Lfmt('已載入範例：{name}（60 秒）',{name:L(ex.name)}));
+      toast(Lfmt(single?'已載入範例：{name}（3 分鐘）':'已載入範例：{name}（60 秒）',{name:L(ex.name)}));
     }
   }catch(e){
     if(token!==DEMO.token)return;
     $('#demoStatus').textContent='範例載入失敗。請關閉後重試；本機使用時，請保留 HTML 旁的 example-project 資料夾。';
   }finally{
-    DEMO.busy=false;$('#btnExample').disabled=false;$('#demoStart').disabled=false;
+    DEMO.busy=false;$('#btnExample3min').disabled=$('#btnExample').disabled=false;$('#demoStart').disabled=false;
   }
 }
 function initExampleProject(){
-  $('#btnExample').onclick=showExampleProject;
+  $('#btnExample').onclick=()=>showExampleProject();
+  $('#btnExample3min').onclick=()=>showExampleProject(true);
   $('#demoStart').onclick=()=>openExampleProject();
   const cancel=()=>{
     ++DEMO.token;
