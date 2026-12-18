@@ -774,7 +774,7 @@ Thanks for watching!</textarea>
       <input id="crDur" type="number" min="3" max="60" step="0.5" value="8"></div>
     <div><label for="crSize">文字大小 (px)</label>
       <input id="crSize" type="number" min="20" max="120" step="2" value="44"></div>
-    <div><label for="crStart">開始時間</label>
+    <div><label for="crStart">片尾放置位置</label>
       <select id="crStart"><option value="append">接在整支影片結尾之後（尾幀定格淡出）</option><option value="end">覆蓋在影片最後段上（不延長總長）</option><option value="playhead">放在目前播放頭位置</option></select></div>
   </div>
   <div class="compat-actions" style="margin-top:14px">
@@ -796,6 +796,7 @@ Thanks for watching!</textarea>
       <option value="fixed">⏱️ 依範本固定節奏長度（套用後仍可手動拉長音軌）</option>
       <option value="music">🎵 自動延展鋪滿目前音軌總長（完整播放整首配樂）</option>
       <option value="keep">📏 保留目前各片段與音軌原長度（只套用調色特效）</option>
+      <option value="keepTitles">📏 保留片段與音軌位置（套用調色特效與標題）</option>
     </select>
   </div>
   <label>內建大師節奏結構範本（先匯入影片／照片再一鍵套用）：</label>
@@ -5042,7 +5043,7 @@ SRT 存這裡，模型與程式庫存進	SRT files go here; models and libraries
 」？下次要用會重新下載。	”? It will be downloaded again next time you need it.
 刪除中…	Deleting…
 目前沒有字幕，還是要開編輯器嗎？（可以手動一句一句加）	There are no subtitles. Open the editor anyway? (You can add lines by hand.)
-開始時間	Start
+開始時間	Start Time
 結束時間	End
 跳到這一句	Jump to this line
 跟下一句合併	Merge with the next line
@@ -5949,7 +5950,6 @@ paused	paused
 節拍能量擴散圈	Beat Energy Pulse Rings
 全域影片進度條	Global Video Progress Bar
 進度條風格	Progress Bar Style
-不顯示	Hidden
 極簡純色條	Minimal Solid Bar
 彩虹漸層條	Rainbow Gradient Bar
 霓虹發光條	Neon Glow Bar
@@ -6283,7 +6283,7 @@ LUT 強度	LUT Mix
 奢華金箔滾動	Gold Foil Scroll
 滾動總長度（秒）	Roll Duration (sec)
 文字大小 (px)	Font Size (px)
-開始時間	Start Position
+片尾放置位置	Credits Placement
 接在整支影片結尾處	End of Timeline
 放在目前播放頭位置	At Playhead
 ✨ 插入滾動片尾	Insert Credits Roll
@@ -6318,7 +6318,8 @@ Kodak 2393 Print (內建 3D LUT)	Kodak 2393 Print (Built-in 3D LUT)
 時長適配模式（套用時如何處理影片與配樂長度）：	Duration Fit Mode (clips & audio track handling):
 ⏱️ 依範本固定節奏長度（套用後仍可手動拉長音軌）	⏱️ Fixed Template Duration (audio can still be stretched afterwards)
 🎵 自動延展鋪滿目前音軌總長（完整播放整首配樂）	🎵 Stretch to Full Music Track Length (keep full song)
-📏 保留目前各片段與音軌原長度（只套用調色特效）	📏 Keep Existing Clip & Music Lengths (styles & transitions only)
+📏 保留目前各片段與音軌原長度（只套用調色特效）	📏 Keep Timeline (Color & Effects Only)
+📏 保留片段與音軌位置（套用調色特效與標題）	📏 Keep Timeline (Color, Effects & Titles)
 音效分類	FX Category
 全部（66 種）	All (66 FX)
 🎙️ 人聲／口播精修	🎙️ Voice & Podcast
@@ -7593,6 +7594,21 @@ const CLIP_FX = [
   ['cyberRadar',     '未來雷達掃描層'],
   ['dreamGlowSoft',  '柔夢日系光暈層']
 ];
+// 這些效果以原圖和完整特效的比例調整強度。舊專案的 fxAmt 即使搭配
+// fxMix:true 也曾被忽略，只有手動調過滑桿的片段才會帶 fxBlend。
+const BLEND_CLIP_FX = new Set([
+  'rec','mirrorH','grid4','splitDiag','posterComic','mangaLines',
+  'timecodePro','mosaicHex','emboss','solarize','colorSplash','kaleidoHex',
+  'waveWarp','vignetteFlash','crtCurved','doubleExposure','asciiTint','tiltRotate',
+  'watercolor','chromaticPulse','cinemascopeHUD','anamorphic','kaleidoQuad8','halftonePop',
+  'auroraWash','lensDust','rgbEchoStrobe','grid3x3','mirrorQuad','xrayInvert',
+  'heatShimmer','duotoneCyanPink','crossHatch','tvStaticLines','vignetteWarmGlow','mirrorDiag',
+  'poster4Bit','spotlightWarm','comicDotScreen','mirrorTriplet','filmGate16mm','splitRGBVertical',
+  'quadColorSplit','pixelateBars','oilCanvas','cyberRadar'
+]);
+function clipFxBlendPercent(c){
+  return c.fxBlend === true && Number.isFinite(c.fxAmt) ? clamp(c.fxAmt,0,100) : 100;
+}
 const ATMOS_FX = [
   ['none',      '無'],
   ['snow',      '冬日飄雪粒子'],
@@ -7750,7 +7766,7 @@ function applyProBundle(c, id){
   const cfg = b.c;
   if (cfg.grade) applyGradePreset(c, cfg.grade);
   Object.assign(c, {
-    bundle: id, fx: cfg.fx || 'none', fxAmt: cfg.fxAmt == null ? 80 : cfg.fxAmt, fxMix:true,
+    bundle: id, fx: cfg.fx || 'none', fxAmt: cfg.fxAmt == null ? 80 : cfg.fxAmt, fxMix:true, fxBlend:false,
     atmos: cfg.atmos || 'none', atmosAmt: cfg.atmosAmt == null ? 70 : cfg.atmosAmt,
     frame: cfg.frame || 'none', frameColor: cfg.frameColor || '#ffffff',
     motionFx: cfg.motionFx || 'none', audioFx: cfg.audioFx || 'none'
@@ -8666,7 +8682,8 @@ function clipActivityAt(i,T,L){
   if (entering && c.joinIntro && track !== IMG_TRACK && q.prev >= 0 &&
       !SINGLE_SOURCE_INTROS.has(c.trans.type)){
     const prev = L[q.prev];
-    if (Math.abs(prev.end - q.startAt) < 1e-6){
+    // 前段已經淡出或完成離場時，原始尾幀會把消失的畫面閃回來。
+    if (!prev.outDur && !(A.clips[q.prev].fadeOut > 0) && Math.abs(prev.end - q.startAt) < 1e-6){
       const tail = clipFrameRef(A.clips[q.prev], prev, prev.end - 1e-6);
       tail.hold = true;
       return {a:tail, b:a, p:clamp((T-q.startAt)/q.inDur,0,1), type:c.trans.type, idx:i, track};
@@ -10169,6 +10186,25 @@ const STRUCTURE_TEMPLATES = [
     ] }
 ];
 
+const STRUCTURE_TITLE_STYLE = [
+  'font','color','stroke','strokeW','bold','shadow','opacity','rot','align',
+  'animIn','animDur','animOut','animOutDur',...Object.keys(TITLE_FX0),...Object.keys(TITLE_KTV0)
+];
+function structureTitle(t){
+  const title = {
+    start: +t.start.toFixed(2), end: +t.end.toFixed(2), text: t.text,
+    preset: t.preset === undefined ? t._preset || null : t.preset,
+    x: t.x, y: t.y, size: t.size, roll: !!t.roll
+  };
+  // 缺值沿用樣式預設，明確的 false、0 或 null 則是使用者的覆寫。
+  for (const k of STRUCTURE_TITLE_STYLE) if (t[k] !== undefined) title[k] = t[k];
+  return title;
+}
+function structureTitleValue(t,k){
+  if (k === 'ktv' || k === 'roll') return !!t[k];
+  if (k === 'bold' || k === 'shadow') return t[k] == null ? true : !!t[k];
+  return t[k];
+}
 function exportStructureTemplate(){
   const { clips: srcClips } = selectPrimaryTrackClips();
   const tpl = {
@@ -10180,12 +10216,13 @@ function exportStructureTemplate(){
       grade: (c.grade && c.grade.preset) || null,
       gradeObj: c.grade ? { ...c.grade } : null,
       fx: c.fx || 'none', fxAmt: c.fxAmt ?? 70,
+      fxBlend: c.fxBlend === true ? true : undefined,
       atmos: c.atmos || 'none', atmosAmt: c.atmosAmt ?? 70,
       frame: c.frame || 'none', frameColor: c.frameColor || '#ffffff',
       mv: c.motionFx || 'none', tr: (c.trans && c.trans.type) || 'none', trDur: (c.trans && c.trans.dur) || 0.6,
       lut: resolveLut(c.lut) || null, lutAmt: c.lutAmt ?? 100
     })),
-    titles: A.titles.map(t => ({ start: +t.start.toFixed(2), end: +t.end.toFixed(2), text: t.text, preset: t.preset || t._preset || null, x: t.x, y: t.y, size: t.size, animIn: t.animIn, animOut: t.animOut, loop: t.loop, roll: !!t.roll }))
+    titles: A.titles.map(structureTitle)
   };
   const blob = new Blob([JSON.stringify(tpl, null, 2)], { type:'application/json' });
   const u = URL.createObjectURL(blob), a = document.createElement('a');
@@ -10200,16 +10237,18 @@ function applyStructureTemplate(tpl, opts){
     toast('無效的結構範本', true); return false;
   }
   const fitMode = (opts && opts.fitMode) || 'fixed';
+  const keepTiming = fitMode === 'keep' || fitMode === 'keepTitles';
+  const includeTitles = fitMode !== 'keep';
   const { clips: t0, track: targetTrack } = selectPrimaryTrackClips();
   if (!t0.length){ toast('請先匯入至少 1 個影片或幾張照片，再套用範本', true); return false; }
   pushUndo();
-  pinFreeClips();
-  if (tpl.proj && typeof tpl.proj === 'object'){
+  if (!keepTiming) pinFreeClips();
+  if (!keepTiming && tpl.proj && typeof tpl.proj === 'object'){
     for (const k of ['pbMode','pbColor','pbPos','wmText','wmPos','wmOpa']){
       if (tpl.proj[k] !== undefined) A.proj[k] = tpl.proj[k];
     }
   }
-  if (tpl.subStyle) subStyleAssign(A.subStyle, tpl.subStyle);
+  if (!keepTiming && tpl.subStyle) subStyleAssign(A.subStyle, tpl.subStyle);
 
   const tplSum = Math.max(0.5, tpl.slots.reduce((s, x) => s + (x.dur || 2), 0));
   let targetTotal = tplSum;
@@ -10219,14 +10258,12 @@ function applyStructureTemplate(tpl, opts){
       m.len = Math.max(m.len || 0, musicSeg(m));
       m.autoLen = false; m.preserveLen = true;
     });
-  } else if (fitMode === 'keep'){
-    A.musics.forEach(m => { m.autoLen = false; m.preserveLen = true; });
   }
   const durMul = fitMode === 'music' ? (targetTotal / tplSum) : 1;
 
   // Single video clip + multi-slot template: split cleanly (repeating clip chunks if stretching to full music!)
   let subCap = null, splitClones = null;
-  if (t0.length === 1 && !isImg(t0[0]) && tpl.slots.length > 1 && fitMode !== 'keep'){
+  if (!keepTiming && t0.length === 1 && !isImg(t0[0]) && tpl.slots.length > 1){
     const base = t0[0], spd = clipSpeed(base), Lold = layout(), q0 = Lold[A.clips.indexOf(base)];
     subCap = captureSubsForSplit(base, Lold);
     const avail = Math.max(0.5, base.outP - base.inP);
@@ -10250,39 +10287,53 @@ function applyStructureTemplate(tpl, opts){
     splitClones = clones;
   }
 
-  const targetClips = splitClones || (targetTrack === IMG_TRACK ? selectPrimaryTrackClips().clips : A.clips.filter(c => clipTrack(c) === targetTrack));
+  const targetClips = splitClones || t0;
+  const titleStarts = keepTiming && includeTitles && !tpl.titles
+    ? new Map(layout().map((q,i) => [A.clips[i],q.startAt])) : null;
   let cursor = 0;
   targetClips.forEach((c, i) => {
     const sl = tpl.slots[i % tpl.slots.length];
     if (sl.grade) applyGradePreset(c, sl.grade, true);
     else if (sl.gradeObj) c.grade = { ...GRADE0, ...sl.gradeObj };
     c.fx = sl.fx || 'none'; c.fxAmt = sl.fxAmt ?? 80; c.fxMix = true;
+    c.fxBlend = sl.fxBlend === true && BLEND_CLIP_FX.has(c.fx);
     c.atmos = sl.atmos || 'none'; c.atmosAmt = sl.atmosAmt ?? 70;
     c.frame = sl.frame || 'none'; c.frameColor = sl.frameColor || '#ffffff';
     c.motionFx = sl.mv || 'none';
     if (sl.lut){ c.lut = internLut(sl.lut); c.lutAmt = sl.lutAmt ?? 100; }
-    if (i > 0 && sl.tr){
-      c.trans = { type: sl.tr, dur: sl.trDur || 0.55 };
-      c.joinIntro = true;
+    if (!keepTiming){
+      if (i > 0 && sl.tr){
+        c.trans = { type: sl.tr, dur: sl.trDur || 0.55 };
+        c.joinIntro = true;
+      }
+      if (isImg(c) && sl.dur){
+        c.inP = 0;
+        c.outP = fitMode === 'music' ? Math.max(0.5, targetTotal / targetClips.length) : sl.dur;
+      }
+      c.track = targetTrack;
+      c.at = cursor;
     }
-    if (isImg(c) && sl.dur && fitMode !== 'keep'){
-      const imgDur = fitMode === 'music' ? Math.max(0.5, targetTotal / targetClips.length) : sl.dur;
-      c.inP = 0; c.outP = imgDur;
-    }
-    c.track = targetTrack;
-    c.at = cursor;
     const cd = clipDur(c);
-    if (!tpl.titles && sl.title){
-      const tt = makeTitleObj(cursor);
-      tt.start = cursor; tt.end = cursor + Math.min(cd, sl.dur ? sl.dur * durMul : cd); tt.text = sl.title;
+    if (includeTitles && !tpl.titles && sl.title){
+      const start = titleStarts ? titleStarts.get(c) : cursor;
+      const tt = makeTitleObj(start);
+      tt.start = start; tt.end = start + Math.min(cd, sl.dur ? sl.dur * durMul : cd); tt.text = sl.title;
       applyTitlePreset(tt, i === 0 ? 'pHolo' : 'pCyber', true); tt.y = 0.16; tt.size = 44;
       A.titles.push(tt);
     }
     cursor += cd;
   });
   if (subCap && splitClones) remapSubsForSplit(subCap, splitClones);
-  if (Array.isArray(tpl.titles) && tpl.titles.length){
+  if (includeTitles && Array.isArray(tpl.titles) && tpl.titles.length){
+    // Reuse an existing match at most once. Intentional duplicate layers in a
+    // template must still be added when there are fewer matches on the timeline.
+    const available = A.titles.map(structureTitle);
     for (const tm of tpl.titles){
+      if (tm.start != null && tm.end != null && tm.text != null){
+        const keys = Object.keys(tm);
+        const match = available.findIndex(t => keys.every(k => structureTitleValue(t,k) === structureTitleValue(tm,k)));
+        if (match >= 0){ available.splice(match, 1); continue; }
+      }
       const tt = makeTitleObj(tm.start || 0);
       if (tm.preset) applyTitlePreset(tt, tm.preset, true);
       Object.assign(tt, tm, { id: tt.id });
@@ -10608,13 +10659,80 @@ function clearGifMedia(){
   for (const m of MEDIA.values()) delete m._gif;
 }
 
+// 區網 HTTP 沒有 ImageDecoder。把各區塊包成單幀 GIF 交給瀏覽器解壓，
+// 再按原本的位置、透明色和 disposal 順序合成，仍以時間軸選幀。
+function gifFallback(data,w,h){
+  const src = new Uint8Array(data), frames = [];
+  const invalid = () => { throw new Error(L('GIF 沒有可讀取的畫格。')); };
+  let pos = 0;
+  function take(n){
+    if (pos+n > src.length) invalid();
+    const start=pos; pos+=n;
+    return src.subarray(start,pos);
+  }
+  const word = (b,i) => b[i] | (b[i+1]<<8);
+  const paletteSize = flags => (flags & 128) ? 6 << (flags & 7) : 0;
+  function skipBlocks(){
+    let n;
+    while ((n=take(1)[0])) take(n);
+  }
+  const header=take(13).slice(), palette=take(paletteSize(header[10]));
+  let control=null;
+  while (pos<src.length){
+    const tag=take(1)[0];
+    if (tag===0x3b) break;
+    if (tag===0x21){
+      const label=take(1)[0];
+      if (label===0xf9){
+        control=take(6);
+        if (control[0]!==4 || control[5]!==0) invalid();
+      } else skipBlocks();
+      continue;
+    }
+    if (tag!==0x2c) invalid();
+    const desc=take(9), x=word(desc,0), y=word(desc,2), fw=word(desc,4), fh=word(desc,6);
+    if (!fw || !fh || x+fw>w || y+fh>h) invalid();
+    if ((frames.length+1)*w*h*4>GIF_ASSET_LIMIT)
+      throw new Error(L('GIF 動畫太大，請縮小尺寸或縮短動畫後再匯入。'));
+    const start=pos;
+    take(paletteSize(desc[8])+1); // 局部色盤及 LZW 最小碼長
+    skipBlocks();
+    frames.push({x,y,fw,fh,desc,control,pixels:src.subarray(start,pos)});
+    control=null;
+  }
+  let ctx;
+  async function decode(i){
+    if (!ctx){
+      const canvas=document.createElement('canvas');
+      canvas.width=w; canvas.height=h;
+      ctx=canvas.getContext('2d',{willReadFrequently:true});
+    }
+    const {x,y,fw,fh,desc,control,pixels}=frames[i];
+    const disposal=control ? (control[1]>>2)&7 : 0;
+    const delay=control ? word(control,2) : 0;
+    // 單幀圖的邏輯尺寸等於局部畫格，座標重設為原點。
+    header.set(desc.subarray(4,8),6);
+    const parts=[header,palette];
+    if (control) parts.push(Uint8Array.of(0x21,0xf9),control);
+    parts.push(Uint8Array.of(0x2c,0,0,0,0),desc.subarray(4),pixels,Uint8Array.of(0x3b));
+    const patch=await createImageBitmap(new Blob(parts,{type:'image/gif'}));
+    try {
+      const saved=disposal===3 ? ctx.getImageData(x,y,fw,fh) : null;
+      ctx.drawImage(patch, x, y);
+      const bitmap=await createImageBitmap(ctx.canvas);
+      if (disposal===2) ctx.clearRect(x,y,fw,fh);
+      if (saved) ctx.putImageData(saved,x,y);
+      return {bitmap,duration:delay>1 ? delay*10000 : 100000};
+    } finally { patch.close(); }
+  }
+  return {frameCount:frames.length,decode};
+}
+
 async function decodeOverlayGif(file, epoch = _gifEpoch){
   // 看檔頭，不只看副檔名：專案重新綁定後 MIME 可能是空的。
   const sig = new Uint8Array(await file.slice(0, 10).arrayBuffer());
   const magic = String.fromCharCode(...sig.subarray(0, 6));
   if (magic !== 'GIF87a' && magic !== 'GIF89a') return null;
-  if (typeof ImageDecoder === 'undefined' || !await ImageDecoder.isTypeSupported('image/gif'))
-    throw new Error(L('此瀏覽器不支援 GIF 動畫解碼，請更新 Edge 後重試。'));
   const w = sig[6] | (sig[7] << 8), h = sig[8] | (sig[9] << 8);
   if (!w || !h || w * h * 4 > GIF_ASSET_LIMIT)
     throw new Error(L('GIF 動畫太大，請縮小尺寸或縮短動畫後再匯入。'));
@@ -10624,10 +10742,13 @@ async function decodeOverlayGif(file, epoch = _gifEpoch){
   try {
     const data = await file.arrayBuffer();
     check();
-    decoder = new ImageDecoder({ data, type:'image/gif', preferAnimation:true });
-    await Promise.all([decoder.tracks.ready, decoder.completed]);
+    let track;
+    if (typeof ImageDecoder !== 'undefined' && await ImageDecoder.isTypeSupported('image/gif')){
+      decoder = new ImageDecoder({ data, type:'image/gif', preferAnimation:true });
+      await Promise.all([decoder.tracks.ready, decoder.completed]);
+      track = decoder.tracks.selectedTrack;
+    } else track = gifFallback(data,w,h);
     check();
-    const track = decoder.tracks.selectedTrack;
     if (!track || !track.frameCount) throw new Error(L('GIF 沒有可讀取的畫格。'));
     bytes = w * h * 4 * track.frameCount;
     if (!Number.isSafeInteger(bytes) || bytes > GIF_ASSET_LIMIT)
@@ -10637,14 +10758,18 @@ async function decodeOverlayGif(file, epoch = _gifEpoch){
     _gifBytes += bytes; reserved = true;
     for (let i = 0; i < track.frameCount; ++i){
       check();
-      const { image } = await decoder.decode({ frameIndex:i, completeFramesOnly:true });
-      try {
-        // 使用完整合成畫格；立刻關閉 VideoFrame，避免耗盡解碼器資源。
-        const bitmap = await createImageBitmap(image);
+      if (decoder){
+        const { image } = await decoder.decode({ frameIndex:i, completeFramesOnly:true });
+        try {
+          frames.push(await createImageBitmap(image));
+          duration += Number.isFinite(image.duration) && image.duration > 0 ? image.duration : 100000;
+        } finally { image.close(); }
+      } else {
+        const {bitmap,duration:delay} = await track.decode(i);
         frames.push(bitmap);
-        duration += Number.isFinite(image.duration) && image.duration > 0 ? image.duration : 100000;
-        ends.push(duration);
-      } finally { image.close(); }
+        duration += delay;
+      }
+      ends.push(duration);
     }
     check();
     const g = { frames, ends, duration, bytes, closed:false, pending:true };
@@ -11398,8 +11523,30 @@ function applyLocalMask(ctx, c, T, W, H){
 }
 
 function applyClipFx(ctx, c, T, W, H){
+  if (!c.fx || c.fx === 'none') return;
+  const weight = BLEND_CLIP_FX.has(c.fx) ? clipFxBlendPercent(c) / 100 : 1;
+  if (weight === 0) return;
+  if (weight === 1) return drawClipFx(ctx,c,T,W,H);
+
+  // 只在中間強度保留一張原圖。兩層用預乘 alpha 加權相加，避免半透明
+  // 貼圖或去背區域被重複覆蓋。這一步不需要把畫面讀回 CPU。
+  const base = bufs('clipFxOriginal',1,W,H)[0];
+  base.x.globalCompositeOperation = 'copy';
+  base.x.drawImage(ctx.canvas,0,0);
+  drawClipFx(ctx,c,T,W,H);
+  ctx.save();
+  ctx.globalCompositeOperation = 'destination-in';
+  ctx.globalAlpha = weight;
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0,0,W,H);
+  ctx.globalCompositeOperation = 'lighter';
+  ctx.globalAlpha = 1 - weight;
+  ctx.drawImage(base.c,0,0);
+  ctx.restore();
+}
+
+function drawClipFx(ctx, c, T, W, H){
   const fx = c.fx;
-  if (!fx || fx === 'none') return;
   const amt = clamp((c.fxAmt == null ? 70 : c.fxAmt) / 100, 0.05, 1.5);
   // 這三種效果在舊專案固定為全強度。新套用或重調才使用 0–150%。
   const mix = c.fxMix ? clamp((c.fxAmt ?? 70) / 100, 0, 1.5) : 1;
@@ -16302,6 +16449,20 @@ function drawVideoTrack(ctx, act, T, W, H, extraAlpha = 1){
       paintClip(x,{...ref,transparent:true},w,h);
     } : paintClip;
     const opt = {key:'videoTrack'+act.track+W+'x'+H,paint,transparent:upper};
+    const gain = clipFadeGain(c, T, layout()[act.idx]);
+    if (act.b && gain < 1){
+      // 淡入只作用於後段，避免把仍在交接的前段尾幀一起抹掉。
+      opt.paint = (x,ref,w,h) => {
+        paint(x,ref,w,h);
+        if (ref !== act.b) return;
+        x.save();
+        if (upper) x.globalCompositeOperation = 'destination-in';
+        x.globalAlpha = upper ? gain : 1 - gain;
+        x.fillStyle = '#000';
+        x.fillRect(0,0,w,h);
+        x.restore();
+      };
+    }
     if (act.intro) drawTransition(target,act.intro.type,act.intro.p,null,act.a,W,H,opt);
     // 部分幾何轉場在進度 0 已繪製裝飾或縮放，交接首格直接使用前段尾幀。
     else if (act.b && act.p <= 1e-9) paint(target,act.a,W,H);
@@ -16310,7 +16471,7 @@ function drawVideoTrack(ctx, act, T, W, H, extraAlpha = 1){
     else paint(target,act.a,W,H);
     ctx.save();
     if (c.blend && c.blend !== 'source-over') ctx.globalCompositeOperation = c.blend;
-    ctx.globalAlpha = clipFadeGain(c, T, layout()[act.idx]) * extraAlpha;
+    ctx.globalAlpha = (act.b ? 1 : gain) * extraAlpha;
     ctx.drawImage(layer.c,0,0);ctx.restore();
   }
 }
@@ -17738,7 +17899,9 @@ function refreshPropRaw(){
        <div class="grp" id="cProGrp"><h4>Pro 合成與畫面特效</h4>
         ${rowSel('cBundle','一鍵氛圍套組', PRO_BUNDLES.map(x => [x.id, x.name]), cpro.bundle || 'none')}
         ${rowSel('cFx','鏡頭／畫面特效', CLIP_FX, cpro.fx)}
-        ${cpro.fx !== 'none' ? rowRange('cFxAmt','特效強度',0,150,5,cpro.fxAmt,'%') : ''}
+        ${BLEND_CLIP_FX.has(cpro.fx)
+          ? rowRange('cFxAmt','特效強度',0,100,1,clipFxBlendPercent(cpro),'%')
+          : cpro.fx !== 'none' ? rowRange('cFxAmt','特效強度',0,150,5,cpro.fxAmt,'%') : ''}
         ${rowSel('cAtmos','氛圍粒子疊層', ATMOS_FX, cpro.atmos)}
         ${cpro.atmos !== 'none' ? rowRange('cAtmosAmt','粒子密度',10,150,5,cpro.atmosAmt,'%') : ''}
         ${rowSel('cFrame','裝飾邊框畫框', FRAME_OVERLAYS, cpro.frame || 'none')}
@@ -17958,8 +18121,24 @@ function refreshPropRaw(){
     const cproSet = (k, v) => { c[k] = v; showClip(); };
     const cproRe  = (k, v) => { cproSet(k, v); refreshProp(); };
     bind('cBundle','change',   v => { applyProBundle(c, v); render(); syncMedia(); refreshProp(); });
-    bind('cFx','change',       v => { c.fxMix = true; cproRe('fx', v); });
-    bind('cFxAmt','input',     v => { c.fxMix = true; cproSet('fxAmt', +v); setVal('cFxAmt', v + '%'); });
+    bind('cFx','change', v => {
+      if (v === cpro.fx) return;
+      pushUndo();
+      c.fxMix = true;
+      if (!BLEND_CLIP_FX.has(v)) c.fxBlend = false;
+      cproRe('fx', v);
+    });
+    // 一次拖動只留一個復原點，即使按住超過屬性欄的 600 ms 等待時間。
+    let draggingFx = false;
+    bind('cFxAmt','input', v => {
+      if (!draggingFx) pushUndo();
+      draggingFx = true;
+      c.fxMix = true;
+      c.fxBlend = BLEND_CLIP_FX.has(c.fx);
+      cproSet('fxAmt', +v);
+      setVal('cFxAmt', v + '%');
+    });
+    bind('cFxAmt','change', () => { draggingFx = false; });
     bind('cAtmos','change',    v => cproRe('atmos', v));
     bind('cAtmosAmt','input',  v => { cproSet('atmosAmt', +v); setVal('cAtmosAmt', v + '%'); });
     bind('cFrame','change',    v => cproRe('frame', v));
@@ -18553,13 +18732,27 @@ function refreshPropRaw(){
         <div class="hint">選取左邊的片段、時間軸上的標題或配樂，這裡就會切換成對應的設定。<br><br>
         快捷鍵：空白鍵播放／暫停、Delete 刪除選取、← → 移動一格、Home / End 跳頭尾。</div></div>`;
     $$('#aspChips .chip').forEach(ch => ch.onclick = () => {
-      A.proj.aspect = ch.dataset.a;
-      const r = ASPECTS[A.proj.aspect][0];
+      const aspect = ch.dataset.a;
+      if (aspect === A.proj.aspect) return;
+      pushUndo();
+      const sizes = ASPECTS[aspect];
+      // Match the short edge across portrait and landscape. Avoid silently promoting HD to 4K.
+      const shortEdge = Math.min(A.proj.w, A.proj.h);
+      const r = sizes.find(([w,h]) => Math.min(w,h) === shortEdge)
+        || sizes.find(([w,h]) => Math.min(w,h) === 1080) || sizes[0];
+      A.proj.aspect = aspect;
       A.proj.w = r[0]; A.proj.h = r[1];
-      render(); refreshProp();
+      render(); refreshProp(); markDirty();
     });
-    bind('pRes','change', v => { const [w,h] = v.split('x').map(Number); A.proj.w = w; A.proj.h = h; render(); });
-    bind('pFps','change', v => A.proj.fps = +v);
+    bind('pRes','change', v => {
+      const [w,h] = v.split('x').map(Number);
+      if (A.proj.w === w && A.proj.h === h) return;
+      pushUndo(); A.proj.w = w; A.proj.h = h; render();
+    });
+    bind('pFps','change', v => {
+      if (A.proj.fps === +v) return;
+      pushUndo(); A.proj.fps = +v;
+    });
     bind('pBr','input', v => { A.proj.bitrate = +v; setVal('pBr', v + ' Mbps'); });
     bind('pFit','change', v => { A.proj.fit = v; });
     bind('pWmText','input', v => { A.proj.wmText = v; render(); markDirty(); });
@@ -20095,6 +20288,54 @@ async function loadExampleFile(ex=getSelectedExample()){
   if(file.size!==ex.bytes||await file.slice(0,7).text()!=='NVPROJ1')throw Error('Invalid example');
   return file;
 }
+// 區網 HTTP 可能沒有 Web Crypto。仍驗證完整 SHA-256，分批讀取以免複製整份長範例。
+async function exampleDigest(file, token){
+  if (globalThis.crypto?.subtle?.digest){
+    const hash = await crypto.subtle.digest('SHA-256',await file.arrayBuffer());
+    return Array.from(new Uint8Array(hash),x=>x.toString(16).padStart(2,'0')).join('');
+  }
+  const h = new Uint32Array([0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,
+    0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19]);
+  const k = new Uint32Array([
+    0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+    0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+    0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+    0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+    0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+    0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+    0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+    0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2
+  ]);
+  const w = new Uint32Array(64);
+  const rotr = (x,n) => (x >>> n) | (x << (32-n));
+  // 以大端序寫入 64 位元訊息長度，補齊最後一或兩個 64 byte 區塊。
+  const suffix = new Uint8Array(64 - (file.size + 8) % 64 + 8);
+  suffix[0] = 0x80;
+  const length = new DataView(suffix.buffer);
+  length.setUint32(suffix.length - 8, Math.floor(file.size / 0x20000000));
+  length.setUint32(suffix.length - 4, file.size * 8);
+  const padded = new Blob([file,suffix]), batch = 2 * 1024 * 1024;
+  for (let off=0; off<padded.size; off+=batch){
+    const view = new DataView(await padded.slice(off,off+batch).arrayBuffer());
+    if (token !== DEMO.token) throw Error('Example cancelled');
+    for (let pos=0; pos<view.byteLength; pos+=64){
+      for (let i=0; i<16; i++) w[i] = view.getUint32(pos+i*4);
+      for (let i=16; i<64; i++){
+        const x=w[i-15], y=w[i-2];
+        const s0=rotr(x,7)^rotr(x,18)^(x>>>3), s1=rotr(y,17)^rotr(y,19)^(y>>>10);
+        w[i] = w[i-16]+s0+w[i-7]+s1;
+      }
+      let a=h[0], b=h[1], c=h[2], d=h[3], e=h[4], f=h[5], g=h[6], last=h[7];
+      for (let i=0; i<64; i++){
+        const t1=last+(rotr(e,6)^rotr(e,11)^rotr(e,25))+((e&f)^(~e&g))+k[i]+w[i];
+        const t2=(rotr(a,2)^rotr(a,13)^rotr(a,22))+((a&b)^(a&c)^(b&c));
+        last=g; g=f; f=e; e=(d+t1)|0; d=c; c=b; b=a; a=(t1+t2)|0;
+      }
+      h[0]+=a; h[1]+=b; h[2]+=c; h[3]+=d; h[4]+=e; h[5]+=f; h[6]+=g; h[7]+=last;
+    }
+  }
+  return Array.from(h,x=>x.toString(16).padStart(8,'0')).join('');
+}
 function renderExampleCards(){
   const grid=$('#demoGrid');if(!grid)return;
   const list=getExampleList();
@@ -20154,10 +20395,12 @@ async function openExampleProject(exId){
   try{
     const file=await loadExampleFile(ex);
     if(token!==DEMO.token)return;
-    const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await file.arrayBuffer())),x=>x.toString(16).padStart(2,'0')).join('');
+    const digest=await exampleDigest(file,token);
     if(digest!==ex.sha256)throw Error('Example checksum mismatch');
     if(epoch!==_gifEpoch||token!==DEMO.token)return;
-    DEMO.files[ex.id||ex.stem]=file;DEMO.file=file;
+    // 三分鐘專案只由目前的編輯工作階段持有，離開後可釋放。
+    if (!single) DEMO.files[ex.id||ex.stem]=file;
+    DEMO.file=single?null:file;
     $('#demoCancel').disabled=true;
     if($('#demoDialog').open)$('#demoDialog').close();
     await projImportFile(file);
@@ -20251,7 +20494,7 @@ function serialize(){
                  'transMode','fadeIn','fadeOut','fadeAudio','track','at','spanAnchor','x','y','scale','opacity','motionRot',
                  'cropShape','cropKeep','cropX','cropY','cropW','cropH','cropSize','kf','kfT','trans','transOut','thumb','grade',
                  'fx','fxAmt','atmos','atmosAmt','frame','frameColor','motionFx','bundle','bgPad','blend','chroma','chromaColor','chromaTol','chromaSoft',
-                 'fxMix','joinIntro','pipCircle','pipRad','pipBorderW','pipBorderColor','pipShadow',
+                 'fxMix','fxBlend','joinIntro','pipCircle','pipRad','pipBorderW','pipBorderColor','pipShadow',
                  'maskFX','maskShape','maskX','maskY','maskW','maskH','maskAmt','lut','lutAmt','focusZoom']),
         { mediaKey: reg(c.file, c) });
       if (obj.lut){

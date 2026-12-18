@@ -35,4 +35,10 @@ The 20 showcase project files (`範例專案/01_*.nvproj` – `20_*.nvproj`), th
 2. **Embedded background music (20 MP3 tracks)**: Reused directly from the built-in NiVedit v2 background music library (`background-music/`), rendered with **GeneralUser GS v2.0.3** by S. Christian Collins under [licenses/GeneralUser-GS.txt](licenses/GeneralUser-GS.txt).
 3. **Embedded animated overlays (20 GIF files, `effects-001` – `effects-020`)**: Reused directly from the built-in NiVedit animation-effects library (`animation-effects/`), procedurally generated for this project.
 
-*Last updated: 2026-12-06.*
+## Three-minute Pro practice project (V4.2)
+
+The nine `example-project/example-3min-*.js` files package the editable project **把一天還給自己**. The project reuses 13 video files, one image, five music cues and two animated overlays from the 20 projects above. The embedded copies match the corresponding project media byte for byte.
+
+The separate Mandarin narration track `旁白_把一天還給自己.mp3` was synthesized for the course with the Microsoft `zh-TW-HsiaoChenNeural` voice using edge-tts. The editor includes the rendered recording. It does not bundle the voice model or the synthesis service.
+
+*Updated 2026-12-17.*
