@@ -23,6 +23,8 @@ The additional **Cheerful example music** track is the original project audio, e
 
 **Polished & lush (tracks 81–90, file names ending in `_claude`)** are original compositions, arrangements and mixes made by Claude (Anthropic) for NiVedit_Pro in December 2026. They are rendered with the same **GeneralUser GS v2.0.3** SoundFont (same license and pinned checksum as the v2 library) through tinysoundfont 0.3.7, then mixed in NumPy (EQ, stereo width, algorithmic reverb, delay, compression, limiting) and encoded with ffmpeg. Source: nivedit-src/tools/music_polish10_claude/. None of these tools is bundled into the editor.
 
+Tracks 91–100 in the same category were made the same way by Claude (Anthropic) in December 2026, with the same SoundFont and toolchain. Source: nivedit-src/tools/music_polish_set2_claude/.
+
 ## Polished motion overlays (polish-001 – polish-006)
 
 The six animated WebP overlays in the "精緻動畫 · 6" pack are original procedural animations drawn by Claude (Anthropic) with Pillow and NumPy in December 2026 (nivedit-src/tools/effects_polish_claude/). Text in the "訂閱", "下三分標題條" and "GO!" overlays is rendered from **Noto Sans TC** (SIL Open Font License 1.1) into the image pixels only; no font file is distributed with the editor.
