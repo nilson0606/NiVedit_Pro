@@ -21,6 +21,12 @@ The additional **Cheerful example music** track is the original project audio, e
 **Happy & joyful (tracks 61–80, file names ending in `_claude`)** are original compositions and arrangements made by Claude (Anthropic) for NiVedit_Pro in December 2026. No sample library or SoundFont is used: every instrument is synthesized in code by nivedit-src/tools/music_happy20_claude/ (NumPy, SciPy and ffmpeg at build time; none of them is bundled into the editor). They are distributed under the same terms as the rest of this project. Files written by Claude carry a C2PA Content Credentials manifest in the MP3 ID3 tag identifying them as AI-generated.
 
 
+**Polished & lush (tracks 81–90, file names ending in `_claude`)** are original compositions, arrangements and mixes made by Claude (Anthropic) for NiVedit_Pro in December 2026. They are rendered with the same **GeneralUser GS v2.0.3** SoundFont (same license and pinned checksum as the v2 library) through tinysoundfont 0.3.7, then mixed in NumPy (EQ, stereo width, algorithmic reverb, delay, compression, limiting) and encoded with ffmpeg. Source: nivedit-src/tools/music_polish10_claude/. None of these tools is bundled into the editor.
+
+## Polished motion overlays (polish-001 – polish-006)
+
+The six animated WebP overlays in the "精緻動畫 · 6" pack are original procedural animations drawn by Claude (Anthropic) with Pillow and NumPy in December 2026 (nivedit-src/tools/effects_polish_claude/). Text in the "訂閱", "下三分標題條" and "GO!" overlays is rendered from **Noto Sans TC** (SIL Open Font License 1.1) into the image pixels only; no font file is distributed with the editor.
+
 ## Optional video compatibility converter (v12.5)
 
 The unmodified UMD JavaScript and WebAssembly from **@ffmpeg/core 0.12.10** are loaded on demand in a separate Worker. This single-thread core is licensed **GPL-2.0-or-later**, not the MIT license of the wrapper package. Full license and corresponding release source/build archives are provided alongside the binary payload at [video-compat/README.html](video-compat/README.html). Hashes and exact upstream release commit are recorded in its manifest and source index. Individual library notices remain in the source archives.
