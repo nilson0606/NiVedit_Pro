@@ -41,7 +41,7 @@ The 20 showcase project files (`範例專案/01_*.nvproj` – `20_*.nvproj`), th
 
 1. **Sample videos & images (`ex1_*` – `ex20_*`, 20 MP4 + 20 PNG)**: Original synthetic / AI-generated visuals created specifically for NiVedit Pro and encoded locally with FFmpeg / Pillow. No third-party stock footage or stock photography is redistributed.
 2. **Embedded background music (20 MP3 tracks)**: Reused directly from the built-in NiVedit v2 background music library (`background-music/`), rendered with **GeneralUser GS v2.0.3** by S. Christian Collins under [licenses/GeneralUser-GS.txt](licenses/GeneralUser-GS.txt).
-3. **Embedded animated overlays (20 GIF files, `effects-001` – `effects-020`)**: Reused directly from the built-in NiVedit animation-effects library (`animation-effects/`), procedurally generated for this project. Each project also carries one of the six polished animated WebP overlays (`polish-001` – `polish-006`) from the same library, described above.
+3. **Embedded animated overlays (20 GIF files, `effects-001` – `effects-020`)**: Reused directly from the built-in NiVedit animation-effects library (`animation-effects/`), procedurally generated for this project.
 
 ## Three-minute Pro practice project (V4.2)
 
