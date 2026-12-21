@@ -492,6 +492,7 @@ select option.miss{color:var(--fg3)}
           <button class="gh" id="btnExample" title="載入附帶的示範專案，參考影片、字幕、動畫與配樂的搭配">開啟範例</button>
           <button class="gh" id="btnExample3min" title="載入可編輯的 3 分鐘專案《把一天還給自己》">3 分鐘範例</button>
         </div>
+        <button class="gh" id="btnExamplePolish" style="width:100%;margin-top:6px" title="載入 3 分鐘精緻範例：六組精緻動畫搭配精緻悅耳配樂">✨ 精緻範例（3 分鐘）</button>
         <button class="gh" id="btnCompat" style="width:100%;margin-top:6px">轉成相容格式</button>
       </div>
       <div class="ph">片段 <span class="spacer"></span><span id="clipCount" style="font-weight:400">0</span></div>
@@ -5421,6 +5422,10 @@ Lo-fi 爵士	Lo-fi & jazz
 3 分鐘範例	3-min example
 載入可編輯的 3 分鐘專案《把一天還給自己》	Load the editable 3-minute project “A Day to Myself”
 把一天還給自己	A Day to Myself
+3 分鐘精緻範例	3-min polished example
+✨ 精緻範例（3 分鐘）	✨ Polished example (3 min)
+載入 3 分鐘精緻範例：六組精緻動畫搭配精緻悅耳配樂	Load the 3-minute polished example: six polished animations with polished music
+精緻範例	Polished showcase
 正在載入「{name}」…（{part}/{parts}）	Loading “{name}”… ({part}/{parts})
 已載入範例：{name}（3 分鐘）	Loaded the 3-minute example “{name}”.
 載入範例	Load example
@@ -20244,11 +20249,26 @@ const THREE_MINUTE_EXAMPLE = {
   "sha256": "d0f2488371432244d87ada5e3bf636033b34b4695091702c4e27a94f95bd58b0",
   "parts": 9
 };
+const POLISH_EXAMPLE = {
+  "id": "expolish",
+  "stem": "example-polish-617cddc012",
+  "name": "精緻範例",
+  "durSec": 180,
+  "bytes": 84324454,
+  "sha256": "617cddc01289b97da3d2ac44a3c439479f66307f1cb57a4c6986f67dd6c7d6fb",
+  "parts": 11
+};
 
 </script>
 <script>
 /* Explicitly opened built-in Pro showcase examples; never replaces work on page load. */
-const DEMO={file:null,files:{},selId:null,pending:null,busy:false,token:0,focus:null};
+const DEMO={file:null,files:{},selId:null,pending:null,busy:false,token:0,focus:null,long:null};
+// 主畫面兩個 3 分鐘入口：實戰課與精緻範例，共用同一個單一範例視窗。
+function getLongExample(kind){
+  return kind==='polish'&&typeof POLISH_EXAMPLE!=='undefined'?POLISH_EXAMPLE:THREE_MINUTE_EXAMPLE;
+}
+const EXAMPLE_BUTTONS=['#btnExample','#btnExample3min','#btnExamplePolish'];
+function setExampleButtons(disabled){EXAMPLE_BUTTONS.forEach(s=>{const b=$(s);if(b)b.disabled=disabled;});}
 function getExampleList(){
   return (typeof EXAMPLE_PROJECTS!=='undefined'&&Array.isArray(EXAMPLE_PROJECTS)&&EXAMPLE_PROJECTS.length)
     ? EXAMPLE_PROJECTS : [EXAMPLE_PROJECT];
@@ -20377,9 +20397,10 @@ function showExampleProject(single=false){
   if(DEMO.busy)return;
   DEMO.focus=document.activeElement;
   const dialog=$('#demoDialog');
-  dialog.classList.toggle('single',single);
+  dialog.classList.toggle('single',!!single);
+  if(single){DEMO.long=getLongExample(single);$('#demoLongTitle').textContent=L(single==='polish'?'3 分鐘精緻範例':'3 分鐘範例');}
   dialog.setAttribute('aria-labelledby',single?'demoLongTitle':'demoTitle');
-  $('#demoPicker').hidden=single;$('#demoLongTitle').hidden=!single;
+  $('#demoPicker').hidden=!!single;$('#demoLongTitle').hidden=!single;
   $('#demoCancel').disabled=false;
   $('#demoStart').disabled=false;
   $('#demoStart').textContent=single?'載入範例':'載入選取範例';
@@ -20400,10 +20421,10 @@ function showExampleProject(single=false){
 async function openExampleProject(exId){
   if(DEMO.busy)return;
   const single=$('#demoDialog').classList.contains('single');
-  const ex=single?THREE_MINUTE_EXAMPLE:getSelectedExample(typeof exId==='string'?exId:null);
+  const ex=single?(DEMO.long||THREE_MINUTE_EXAMPLE):getSelectedExample(typeof exId==='string'?exId:null);
   if(!single)DEMO.selId=ex.id||ex.stem;
   setPlaying(false);DEMO.busy=true;const token=++DEMO.token,epoch=_gifEpoch;
-  $('#btnExample3min').disabled=$('#btnExample').disabled=true;$('#demoCancel').disabled=false;$('#demoStart').disabled=true;
+  setExampleButtons(true);$('#demoCancel').disabled=false;$('#demoStart').disabled=true;
   $('#demoStatus').textContent=Lfmt('正在載入「{name}」，請稍候…',{name:L(ex.name)});
   try{
     const file=await loadExampleFile(ex);
@@ -20427,12 +20448,13 @@ async function openExampleProject(exId){
     if(token!==DEMO.token)return;
     $('#demoStatus').textContent='範例載入失敗。請關閉後重試；本機使用時，請保留 HTML 旁的 example-project 資料夾。';
   }finally{
-    DEMO.busy=false;$('#btnExample3min').disabled=$('#btnExample').disabled=false;$('#demoStart').disabled=false;
+    DEMO.busy=false;setExampleButtons(false);$('#demoStart').disabled=false;
   }
 }
 function initExampleProject(){
   $('#btnExample').onclick=()=>showExampleProject();
   $('#btnExample3min').onclick=()=>showExampleProject(true);
+  if($('#btnExamplePolish'))$('#btnExamplePolish').onclick=()=>showExampleProject('polish');
   $('#demoStart').onclick=()=>openExampleProject();
   const cancel=()=>{
     ++DEMO.token;
