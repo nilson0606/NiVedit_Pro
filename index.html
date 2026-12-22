@@ -8336,7 +8336,20 @@ function clipEdges(c){
   if(!add&&head+tail>d*.95){const k=d*.95/(head+tail);head*=k;tail*=k;}
   return {add,head,tail,span:d+(add?head+tail:0)};
 }
+let _exportLayoutCache = null;
+function setExportLayoutCache(on){
+  if (!on){ _exportLayoutCache = null; return; }
+  _exportLayoutCache = null;
+  const L = layout();
+  const cd = L.reduce((end, q) => Math.max(end, q.end), 0);
+  let tot = cd;
+  for (const m of A.musics) if (!m.autoLen || m.preserveLen || !A.clips.length) tot = Math.max(tot, (m.startAt || 0) + (m.len || 0));
+  for (const t of A.titles) if (t.roll) tot = Math.max(tot, t.end || 0);
+  const plan = layerPlan();
+  _exportLayoutCache = { L, cd, tot, plan };
+}
 function layout(){
+  if (_exportLayoutCache) return _exportLayoutCache.L;
   const L=[],prev=[-1,-1,-1];        // 影片串接；圖片有明確 at 時可重疊
   A.clips.forEach((c,i)=>{
     const track=clipTrack(c),pi=prev[track],edge=clipEdges(c),dur=clipDur(c);
@@ -8350,8 +8363,9 @@ function layout(){
   });
   return L;
 }
-function clipsDur(){return layout().reduce((end,q)=>Math.max(end,q.end),0);}
+function clipsDur(){return _exportLayoutCache ? _exportLayoutCache.cd : layout().reduce((end,q)=>Math.max(end,q.end),0);}
 function totalDur(){
+  if (_exportLayoutCache) return _exportLayoutCache.tot;
   let end=clipsDur();
   for(const m of A.musics){
     if(!m.autoLen||m.preserveLen||!A.clips.length) end=Math.max(end,(m.startAt||0)+(m.len||0));
@@ -8744,6 +8758,7 @@ function layerOfTrack(k){
 /** L3 以上要畫的東西，已經排好順序：先比 L 編號，同號比起始時間。
     圖片軌在清單裡佔一層；renderFrame 逐張合成同時有效的圖片，片頭較晚的在前。 */
 function layerPlan(){
+  if (_exportLayoutCache) return _exportLayoutCache.plan;
   const rows = [{ layer: layerOfTrack('img'), kind: 'imgtrack', obj: null, start: -Infinity }];
   const ov = layerOfTrack('over'), ti = layerOfTrack('title');
   for (const o of A.overlays) rows.push({ layer: ov, kind: 'overlay', obj: o, start: o.start || 0 });
@@ -11458,35 +11473,327 @@ function paintClipRaw(ctx, ref, W, H){
   ctx.globalCompositeOperation = 'source-over';
 }
 
+/* ── 共用 WebGL2 像素著色器（Stage B-2：3D LUT 與色度去背，預覽／匯出同路徑） ──
+   全頁最多只建立一個 WebGL2 context，只在實際用到 LUT 或去背時才初始化；
+   遇到不支援、超過紋理上限、畫布汙染或 webglcontextlost 時，自動無縫退回下方 JS 路徑。 */
+const _glFx = { cv: null, gl: null, disabled: false, lutProg: null, chromaProg: null, srcTex: null, lutMap: new WeakMap(), lutList: [] };
+function _glFxCompile(gl, vsSrc, fsSrc){
+  const sh = (type, src) => {
+    const s = gl.createShader(type);
+    gl.shaderSource(s, src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)){ const e = gl.getShaderInfoLog(s); gl.deleteShader(s); throw new Error(e || 'shader'); }
+    return s;
+  };
+  const vs = sh(gl.VERTEX_SHADER, vsSrc), fs = sh(gl.FRAGMENT_SHADER, fsSrc);
+  const pr = gl.createProgram();
+  gl.attachShader(pr, vs); gl.attachShader(pr, fs); gl.linkProgram(pr);
+  gl.deleteShader(vs); gl.deleteShader(fs);
+  if (!gl.getProgramParameter(pr, gl.LINK_STATUS)){ const e = gl.getProgramInfoLog(pr); gl.deleteProgram(pr); throw new Error(e || 'link'); }
+  return pr;
+}
+function _glFxDrop(){
+  _glFx.gl = null; _glFx.lutProg = null; _glFx.chromaProg = null; _glFx.srcTex = null;
+  _glFx.lutMap = new WeakMap(); _glFx.lutList.length = 0;
+}
+function _getGlFx(){
+  if (_glFx.disabled) return null;
+  if (_glFx.gl){
+    if (_glFx.gl.isContextLost()){ _glFx.disabled = true; _glFxDrop(); return null; }
+    return _glFx;
+  }
+  try {
+    const cv = document.createElement('canvas');
+    cv.width = 2; cv.height = 2;
+    const gl = cv.getContext('webgl2', { alpha: true, premultipliedAlpha: false, antialias: false, depth: false, stencil: false, preserveDrawingBuffer: false });
+    if (!gl){ _glFx.disabled = true; return null; }
+    cv.addEventListener('webglcontextlost', e => { e.preventDefault(); _glFx.disabled = true; _glFxDrop(); });
+    const vs = `#version 300 es
+      out vec2 vUv;
+      void main(){
+        vec2 p = vec2((gl_VertexID & 1) * 2 - 1, (gl_VertexID >> 1) * 2 - 1);
+        vUv = vec2(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+        gl_Position = vec4(p, 0.0, 1.0);
+      }`;
+    // 8-tap texelFetch 於 RGBA32F 3D 紋理上做精確浮點三線性內插，不依賴 OES_texture_float_linear。
+    const fsLut = `#version 300 es
+      precision highp float;
+      precision highp sampler3D;
+      uniform sampler2D uSrc;
+      uniform sampler3D uLut;
+      uniform vec3 uMin;
+      uniform vec3 uScale;
+      uniform float uNm1;
+      uniform int uMaxI;
+      uniform float uMix;
+      in vec2 vUv;
+      out vec4 fragColor;
+      void main(){
+        vec4 px = texture(uSrc, vUv);
+        if (px.a <= 0.0){ fragColor = vec4(0.0); return; }
+        vec3 c = clamp((px.rgb - uMin) * uScale, vec3(0.0), vec3(uNm1));
+        ivec3 i0 = min(ivec3(floor(c)), ivec3(uMaxI));
+        vec3 f = c - vec3(i0);
+        ivec3 i1 = i0 + ivec3(1);
+        vec3 c000 = texelFetch(uLut, ivec3(i0.x, i0.y, i0.z), 0).rgb;
+        vec3 c100 = texelFetch(uLut, ivec3(i1.x, i0.y, i0.z), 0).rgb;
+        vec3 c010 = texelFetch(uLut, ivec3(i0.x, i1.y, i0.z), 0).rgb;
+        vec3 c110 = texelFetch(uLut, ivec3(i1.x, i1.y, i0.z), 0).rgb;
+        vec3 c001 = texelFetch(uLut, ivec3(i0.x, i0.y, i1.z), 0).rgb;
+        vec3 c101 = texelFetch(uLut, ivec3(i1.x, i0.y, i1.z), 0).rgb;
+        vec3 c011 = texelFetch(uLut, ivec3(i0.x, i1.y, i1.z), 0).rgb;
+        vec3 c111 = texelFetch(uLut, ivec3(i1.x, i1.y, i1.z), 0).rgb;
+        vec3 c00 = mix(c000, c100, f.x);
+        vec3 c10 = mix(c010, c110, f.x);
+        vec3 c01 = mix(c001, c101, f.x);
+        vec3 c11 = mix(c011, c111, f.x);
+        vec3 val = mix(mix(c00, c10, f.y), mix(c01, c11, f.y), f.z);
+        vec3 outRgb = clamp(px.rgb + (val - px.rgb) * uMix, 0.0, 1.0);
+        fragColor = vec4(outRgb, px.a);
+      }`;
+    const fsChroma = `#version 300 es
+      precision highp float;
+      uniform sampler2D uSrc;
+      uniform vec3 uKey;
+      uniform float uTol;
+      uniform float uSoft;
+      in vec2 vUv;
+      out vec4 fragColor;
+      void main(){
+        vec4 px = texture(uSrc, vUv);
+        if (px.a <= 0.0){ fragColor = vec4(0.0); return; }
+        float dist = length(px.rgb - uKey) / 1.7320508075688772;
+        float a = px.a;
+        if (dist <= uTol) a = 0.0;
+        else if (dist < uTol + uSoft) a = px.a * ((dist - uTol) / uSoft);
+        fragColor = vec4(px.rgb, a);
+      }`;
+    const lutProg = _glFxCompile(gl, vs, fsLut);
+    const chromaProg = _glFxCompile(gl, vs, fsChroma);
+    const srcTex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, srcTex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    gl.disable(gl.BLEND);
+    _glFx.cv = cv; _glFx.gl = gl; _glFx.srcTex = srcTex;
+    _glFx.maxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE) || 4096;
+    _glFx.max3D  = gl.getParameter(gl.MAX_3D_TEXTURE_SIZE) || 256;
+    _glFx.lutProg = {
+      p: lutProg,
+      uSrc: gl.getUniformLocation(lutProg, 'uSrc'),
+      uLut: gl.getUniformLocation(lutProg, 'uLut'),
+      uMin: gl.getUniformLocation(lutProg, 'uMin'),
+      uScale: gl.getUniformLocation(lutProg, 'uScale'),
+      uNm1: gl.getUniformLocation(lutProg, 'uNm1'),
+      uMaxI: gl.getUniformLocation(lutProg, 'uMaxI'),
+      uMix: gl.getUniformLocation(lutProg, 'uMix')
+    };
+    _glFx.chromaProg = {
+      p: chromaProg,
+      uSrc: gl.getUniformLocation(chromaProg, 'uSrc'),
+      uKey: gl.getUniformLocation(chromaProg, 'uKey'),
+      uTol: gl.getUniformLocation(chromaProg, 'uTol'),
+      uSoft: gl.getUniformLocation(chromaProg, 'uSoft')
+    };
+    return _glFx;
+  } catch(e){
+    _glFx.disabled = true; _glFxDrop();
+    return null;
+  }
+}
+function _glFxOk(){ return !!_getGlFx(); }
+function _glFxUploadSrc(st, srcCanvas, W, H){
+  const gl = st.gl;
+  if (st.cv.width !== W || st.cv.height !== H){ st.cv.width = W; st.cv.height = H; }
+  gl.viewport(0, 0, W, H);
+  gl.activeTexture(gl.TEXTURE0);
+  gl.bindTexture(gl.TEXTURE_2D, st.srcTex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, srcCanvas);
+}
+function _glFxBlitBack(ctx, st, W, H){
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalAlpha = 1;
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.clearRect(0, 0, W, H);
+  ctx.drawImage(st.cv, 0, 0, W, H);
+  ctx.restore();
+}
+function _applyLut3DWebGL(ctx, lut, kMix, W, H){
+  if (ctx.canvas.width !== W || ctx.canvas.height !== H) return false;
+  const st = _getGlFx();
+  if (!st) return false;
+  const N = lut.size | 0, tbl = lut.tbl;
+  if (W > st.maxTex || H > st.maxTex || N > st.max3D) return false;
+  try {
+    const gl = st.gl;
+    let tex = st.lutMap.get(tbl);
+    if (!tex){
+      const count = N * N * N;
+      const rgba = new Float32Array(count * 4);
+      for (let i = 0, s = 0, d = 0; i < count; i++, s += 3, d += 4){
+        rgba[d] = tbl[s]; rgba[d + 1] = tbl[s + 1]; rgba[d + 2] = tbl[s + 2]; rgba[d + 3] = 1;
+      }
+      tex = gl.createTexture();
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_3D, tex);
+      gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_R, gl.CLAMP_TO_EDGE);
+      gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA32F, N, N, N, 0, gl.RGBA, gl.FLOAT, rgba);
+      st.lutMap.set(tbl, tex);
+      st.lutList.push({ tbl, tex });
+      if (st.lutList.length > 8){
+        const old = st.lutList.shift();
+        st.lutMap.delete(old.tbl);
+        gl.deleteTexture(old.tex);
+      }
+    }
+    _glFxUploadSrc(st, ctx.canvas, W, H);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_3D, tex);
+    const L = st.lutProg, nm1 = N - 1;
+    const mn = lut.min || [0,0,0], mx = lut.max || [1,1,1];
+    gl.useProgram(L.p);
+    gl.uniform1i(L.uSrc, 0);
+    gl.uniform1i(L.uLut, 1);
+    gl.uniform3f(L.uMin, mn[0], mn[1], mn[2]);
+    gl.uniform3f(L.uScale, nm1 / Math.max(1e-5, mx[0] - mn[0]), nm1 / Math.max(1e-5, mx[1] - mn[1]), nm1 / Math.max(1e-5, mx[2] - mn[2]));
+    gl.uniform1f(L.uNm1, nm1);
+    gl.uniform1i(L.uMaxI, nm1 - 1);
+    gl.uniform1f(L.uMix, kMix);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    if (gl.isContextLost()){ _glFx.disabled = true; _glFxDrop(); return false; }
+    _glFxBlitBack(ctx, st, W, H);
+    return true;
+  } catch(e){
+    return false;
+  }
+}
+function _applyChromaKeyWebGL(ctx, W, H, tr, tg, tb, t0, sf){
+  if (ctx.canvas.width !== W || ctx.canvas.height !== H) return false;
+  const st = _getGlFx();
+  if (!st || W > st.maxTex || H > st.maxTex) return false;
+  try {
+    const gl = st.gl;
+    _glFxUploadSrc(st, ctx.canvas, W, H);
+    const C = st.chromaProg;
+    gl.useProgram(C.p);
+    gl.uniform1i(C.uSrc, 0);
+    gl.uniform3f(C.uKey, tr / 255, tg / 255, tb / 255);
+    gl.uniform1f(C.uTol, t0);
+    gl.uniform1f(C.uSoft, sf);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    if (gl.isContextLost()){ _glFx.disabled = true; _glFxDrop(); return false; }
+    _glFxBlitBack(ctx, st, W, H);
+    return true;
+  } catch(e){
+    return false;
+  }
+}
+
 /** Pro V4.0：3D .cube LUT 三線性內插調色 */
 function applyLut3D(ctx, lut, amtPct, W, H){
   const N = lut.size | 0, tbl = lut.tbl;
   const kMix = clamp((amtPct == null ? 100 : amtPct) / 100, 0, 1.5);
   if (N < 2 || !tbl || tbl.length < N * N * N * 3 || kMix <= 0.01) return;
-  const im = ctx.getImageData(0, 0, W, H), d = im.data, nm1 = N - 1, sG = N * 3, sB = N * N * 3;
+  if (_applyLut3DWebGL(ctx, lut, kMix, W, H)) return;
+  const nm1 = N - 1, sG = N * 3, sB = N * N * 3;
   const mn = lut.min || [0,0,0], mx = lut.max || [1,1,1];
-  const scR = nm1 / Math.max(1e-5, mx[0] - mn[0]), scG = nm1 / Math.max(1e-5, mx[1] - mn[1]), scB = nm1 / Math.max(1e-5, mx[2] - mn[2]);
   const mn0 = mn[0], mn1 = mn[1], mn2 = mn[2], maxI = nm1 - 1;
-  for (let i = 0; i < d.length; i += 4){
-    if (!d[i + 3]) continue;
-    const r = d[i] / 255, g = d[i + 1] / 255, b = d[i + 2] / 255;
-    let cr = (r - mn0) * scR; cr = cr < 0 ? 0 : cr > nm1 ? nm1 : cr;
-    let cg = (g - mn1) * scG; cg = cg < 0 ? 0 : cg > nm1 ? nm1 : cg;
-    let cb = (b - mn2) * scB; cb = cb < 0 ? 0 : cb > nm1 ? nm1 : cb;
-    const r0 = cr > maxI ? maxI : (cr | 0), g0 = cg > maxI ? maxI : (cg | 0), b0 = cb > maxI ? maxI : (cb | 0);
-    const fr = cr - r0, fg = cg - g0, fb = cb - b0;
-    const i000 = b0 * sB + g0 * sG + r0 * 3, i100 = i000 + 3, i010 = i000 + sG, i110 = i010 + 3;
-    const i001 = i000 + sB, i101 = i001 + 3, i011 = i010 + sB, i111 = i110 + sB;
-    for (let c = 0; c < 3; c++){
-      const c00 = tbl[i000 + c] + (tbl[i100 + c] - tbl[i000 + c]) * fr;
-      const c10 = tbl[i010 + c] + (tbl[i110 + c] - tbl[i010 + c]) * fr;
-      const c01 = tbl[i001 + c] + (tbl[i101 + c] - tbl[i001 + c]) * fr;
-      const c11 = tbl[i011 + c] + (tbl[i111 + c] - tbl[i011 + c]) * fr;
-      const v0 = c00 + (c10 - c00) * fg, val = v0 + (c01 + (c11 - c01) * fg - v0) * fb;
-      const orig = c === 0 ? r : c === 1 ? g : b;
-      const out = ((orig + (val - orig) * kMix) * 255 + 0.5) | 0;
-      d[i + c] = out < 0 ? 0 : out > 255 ? 255 : out;
+  // 快取未裝箱的 Float64Array 與 0–255 座標查表（記憶體衍生值，不進序列化），數學與原版完全等價。
+  if (lut._f64Src !== tbl || lut._f64N !== N){
+    const f64 = Float64Array.from(tbl);
+    const scR = nm1 / Math.max(1e-5, mx[0] - mn0);
+    const scG = nm1 / Math.max(1e-5, mx[1] - mn1);
+    const scB = nm1 / Math.max(1e-5, mx[2] - mn2);
+    const r0T = new Int32Array(256), g0T = new Int32Array(256), b0T = new Int32Array(256);
+    const frT = new Float64Array(256), fgT = new Float64Array(256), fbT = new Float64Array(256);
+    const uT  = new Float64Array(256);
+    for (let v = 0; v < 256; v++){
+      const u = v / 255; uT[v] = u;
+      let cr = (u - mn0) * scR; cr = cr < 0 ? 0 : cr > nm1 ? nm1 : cr;
+      let cg = (u - mn1) * scG; cg = cg < 0 ? 0 : cg > nm1 ? nm1 : cg;
+      let cb = (u - mn2) * scB; cb = cb < 0 ? 0 : cb > nm1 ? nm1 : cb;
+      const r0 = cr > maxI ? maxI : (cr | 0), g0 = cg > maxI ? maxI : (cg | 0), b0 = cb > maxI ? maxI : (cb | 0);
+      r0T[v] = r0 * 3;  frT[v] = cr - r0;
+      g0T[v] = g0 * sG; fgT[v] = cg - g0;
+      b0T[v] = b0 * sB; fbT[v] = cb - b0;
     }
+    lut._f64Src = tbl; lut._f64N = N;
+    lut._f64 = f64; lut._r0T = r0T; lut._g0T = g0T; lut._b0T = b0T;
+    lut._frT = frT; lut._fgT = fgT; lut._fbT = fbT; lut._uT = uT;
+  }
+  const f64 = lut._f64, r0T = lut._r0T, g0T = lut._g0T, b0T = lut._b0T;
+  const frT = lut._frT, fgT = lut._fgT, fbT = lut._fbT, uT = lut._uT;
+  // 64K 直接映射 RGB 快取（僅存於記憶體、不進序列化）：完全等價於原三線性公式（MAE=0），
+  // 視訊畫面同色／跨幀重現時大幅減少 24 次隨機載入與浮點運算。
+  if (!lut._kCache){
+    lut._kCache = new Int32Array(65536);
+    lut._vCache = new Uint32Array(65536);
+    lut._kCacheMix = -1;
+  }
+  if (lut._kCacheMix !== kMix || lut._kCacheSrc !== tbl){
+    lut._kCache.fill(-1);
+    lut._kCacheMix = kMix;
+    lut._kCacheSrc = tbl;
+  }
+  const kCache = lut._kCache, vCache = lut._vCache;
+  const im = ctx.getImageData(0, 0, W, H), d = im.data;
+  let prevRgb = -1, prevR = 0, prevG = 0, prevB = 0;
+  for (let i = 0, len = d.length; i < len; i += 4){
+    if (!d[i + 3]) continue;
+    const rv = d[i], gv = d[i + 1], bv = d[i + 2];
+    const rgb = (rv << 16) | (gv << 8) | bv;
+    if (rgb === prevRgb){
+      d[i] = prevR; d[i + 1] = prevG; d[i + 2] = prevB;
+      continue;
+    }
+    const slot = ((rgb * 2654435761) >>> 16) & 65535;
+    if (kCache[slot] === rgb){
+      const packed = vCache[slot];
+      prevRgb = rgb;
+      prevR = d[i] = packed & 255;
+      prevG = d[i + 1] = (packed >> 8) & 255;
+      prevB = d[i + 2] = (packed >> 16) & 255;
+      continue;
+    }
+    const i000 = b0T[bv] + g0T[gv] + r0T[rv];
+    const i100 = i000 + 3, i010 = i000 + sG, i110 = i010 + 3;
+    const i001 = i000 + sB, i101 = i001 + 3, i011 = i010 + sB, i111 = i110 + sB;
+    const fr = frT[rv], fg = fgT[gv], fb = fbT[bv];
+    let c00 = f64[i000] + (f64[i100] - f64[i000]) * fr;
+    let c10 = f64[i010] + (f64[i110] - f64[i010]) * fr;
+    let c01 = f64[i001] + (f64[i101] - f64[i001]) * fr;
+    let c11 = f64[i011] + (f64[i111] - f64[i011]) * fr;
+    let v0 = c00 + (c10 - c00) * fg, val = v0 + (c01 + (c11 - c01) * fg - v0) * fb;
+    let orig = uT[rv], outR = ((orig + (val - orig) * kMix) * 255 + 0.5) | 0;
+    outR = outR < 0 ? 0 : outR > 255 ? 255 : outR;
+
+    c00 = f64[i000 + 1] + (f64[i100 + 1] - f64[i000 + 1]) * fr;
+    c10 = f64[i010 + 1] + (f64[i110 + 1] - f64[i010 + 1]) * fr;
+    c01 = f64[i001 + 1] + (f64[i101 + 1] - f64[i001 + 1]) * fr;
+    c11 = f64[i011 + 1] + (f64[i111 + 1] - f64[i011 + 1]) * fr;
+    v0 = c00 + (c10 - c00) * fg; val = v0 + (c01 + (c11 - c01) * fg - v0) * fb;
+    orig = uT[gv]; let outG = ((orig + (val - orig) * kMix) * 255 + 0.5) | 0;
+    outG = outG < 0 ? 0 : outG > 255 ? 255 : outG;
+
+    c00 = f64[i000 + 2] + (f64[i100 + 2] - f64[i000 + 2]) * fr;
+    c10 = f64[i010 + 2] + (f64[i110 + 2] - f64[i010 + 2]) * fr;
+    c01 = f64[i001 + 2] + (f64[i101 + 2] - f64[i001 + 2]) * fr;
+    c11 = f64[i011 + 2] + (f64[i111 + 2] - f64[i011 + 2]) * fr;
+    v0 = c00 + (c10 - c00) * fg; val = v0 + (c01 + (c11 - c01) * fg - v0) * fb;
+    orig = uT[bv]; let outB = ((orig + (val - orig) * kMix) * 255 + 0.5) | 0;
+    outB = outB < 0 ? 0 : outB > 255 ? 255 : outB;
+
+    kCache[slot] = rgb;
+    vCache[slot] = outR | (outG << 8) | (outB << 16);
+    prevRgb = rgb; prevR = outR; prevG = outG; prevB = outB;
+    d[i] = outR; d[i + 1] = outG; d[i + 2] = outB;
   }
   ctx.putImageData(im, 0, 0);
 }
@@ -11498,12 +11805,17 @@ function applyChromaKey(ctx, W, H, hex, tol, soft){
   const tr = (v >> 16) & 255, tg = (v >> 8) & 255, tb = v & 255;
   const t0 = clamp(Number.isFinite(tol) ? tol : 0.28, 0.02, 0.9);
   const sf = clamp(Number.isFinite(soft) ? soft : 0.10, 0.005, 0.5);
+  if (_applyChromaKeyWebGL(ctx, W, H, tr, tg, tb, t0, sf)) return;
+  const maxD = 441.6729559, t0Px = t0 * maxD, t1Px = (t0 + sf) * maxD;
+  const t0Sq = t0Px * t0Px, t1Sq = t1Px * t1Px, invSf = 1 / sf;
   const im = ctx.getImageData(0, 0, W, H), d = im.data;
-  for (let i = 0; i < d.length; i += 4){
-    if (!d[i + 3]) continue;
-    const dist = Math.hypot(d[i] - tr, d[i + 1] - tg, d[i + 2] - tb) / 441.6729559;
-    if (dist <= t0) d[i + 3] = 0;
-    else if (dist < t0 + sf) d[i + 3] = Math.round(d[i + 3] * (dist - t0) / sf);
+  for (let i = 0, len = d.length; i < len; i += 4){
+    const a = d[i + 3];
+    if (!a) continue;
+    const dr = d[i] - tr, dg = d[i + 1] - tg, db = d[i + 2] - tb;
+    const d2 = dr * dr + dg * dg + db * db;
+    if (d2 <= t0Sq) d[i + 3] = 0;
+    else if (d2 < t1Sq) d[i + 3] = Math.round(a * (Math.sqrt(d2) / maxD - t0) * invSf);
   }
   ctx.putImageData(im, 0, 0);
 }
@@ -13108,7 +13420,8 @@ function drawOverlay(ctx, o, T, W, H){
     const iw = Math.max(2, Math.round(w)), ih = Math.max(2, Math.round(h));
     let src = overlaySourceAt(o, T);
     if (o.chroma){
-      const B = bufs('ovChroma' + iw + 'x' + ih, 1, iw, ih, true)[0];
+      const cpuChroma = !_glFxOk();
+      const B = bufs((cpuChroma ? 'ovChroma' : 'ovChromaGl') + iw + 'x' + ih, 1, iw, ih, cpuChroma)[0];
       B.x.clearRect(0, 0, iw, ih);
       try { B.x.drawImage(src, 0, 0, iw, ih); } catch(e){}
       applyChromaKey(B.x, iw, ih, o.chromaColor, o.chromaTol, o.chromaSoft);
@@ -16426,7 +16739,7 @@ const _CPU_READ_FX = new Set([
   'thermal','sketch','nightvision','mosaicHex','emboss','solarize',
   'colorSplash','asciiTint','watercolor','halftonePop','duotoneCyanPink'
 ]);
-const _clipNeedsCpuRead = c => !!(c && (c.chroma || c.lut || (c.fx && _CPU_READ_FX.has(c.fx))));
+const _clipNeedsCpuRead = c => !!(c && (((c.chroma || c.lut) && !_glFxOk()) || (c.fx && _CPU_READ_FX.has(c.fx))));
 
 function renderFrame(ctx, T, W, H){
   ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
@@ -19549,7 +19862,19 @@ class FrameSource {
   static async create(clip, signal){
     const fs = new FrameSource();
     try {
-      const d = await demuxMP4(clip.file);
+      // 同一次匯出內同一個原始檔只拆包一次，封包資料唯讀共用，各段仍維護獨立解碼狀態。
+      const cache = FrameSource._demuxCache;
+      let d;
+      if (cache && clip.file){
+        let p = cache.get(clip.file);
+        if (!p){
+          p = demuxMP4(clip.file).catch(e => { cache.delete(clip.file); throw e; });
+          cache.set(clip.file, p);
+        }
+        d = await p;
+      } else {
+        d = await demuxMP4(clip.file);
+      }
       fs.samples = d.samples;
       fs.timescale = d.timescale;
       fs.rot = rotFromMatrix(d.matrix);
@@ -19565,11 +19890,24 @@ class FrameSource {
         description: d.description || undefined,
         hardwareAcceleration: 'prefer-hardware'
       };
+      const cfgCache = FrameSource._cfgCache;
+      const descKey = d.description ? d.description.byteLength + ':' + d.description[0] + ',' + d.description[d.description.byteLength - 1] : '';
+      const cfgKey = `${codec}|${cfg.codedWidth}x${cfg.codedHeight}|${descKey}`;
       let sup = false;
-      try { sup = (await VideoDecoder.isConfigSupported(cfg)).supported; } catch(e){}
-      if (!sup){
-        delete cfg.hardwareAcceleration;
+      if (cfgCache && cfgCache.has(cfgKey)){
+        const cached = cfgCache.get(cfgKey);
+        if (!cached) return null;
+        if (!cached.hw) delete cfg.hardwareAcceleration;
+        sup = true;
+      } else {
         try { sup = (await VideoDecoder.isConfigSupported(cfg)).supported; } catch(e){}
+        let usedHw = sup;
+        if (!sup){
+          delete cfg.hardwareAcceleration;
+          try { sup = (await VideoDecoder.isConfigSupported(cfg)).supported; } catch(e){}
+          usedHw = false;
+        }
+        if (cfgCache) cfgCache.set(cfgKey, sup ? { hw: usedHw } : null);
       }
       if (!sup) return null;
 
@@ -19772,6 +20110,337 @@ class FrameSource {
     if (this.cur) this.cur.close();
     this.cur = null;
     if (dec && dec.state !== 'closed') dec.close();
+  }
+}
+
+/* ── 倒放片段：分窗 GOP 逆向硬解（Stage B-1） ─────────────────────────
+   倒放取幀時間單調遞減。先沿用共用 demuxMP4 索引找出覆蓋 [inP, outP] 的 GOP，
+   再依固定記憶體上限（192 MB）把長 GOP 切成由晚到早的子視窗：
+   每窗正向硬解，窗外影格立刻 close() 不佔記憶體，窗內影格用 createImageBitmap
+   脫離硬體解碼輸出池後立刻 close() 原始 VideoFrame（避免鎖死硬解輸出池），
+   並依時間戳由晚到早吐出；跨窗或結束時立即釋放前窗全部 ImageBitmap。
+   超過安全門檻（例如 4K 超長 GOP）或任何異常一律回傳 null，無縫退回 seekVideo。 */
+const REV_MAX_WINDOW_BYTES = 192 * 1024 * 1024;
+const REV_MAX_GOP_WORK = 1800;
+
+class ReverseFrameSource {
+  constructor(){ this.ok = false; }
+
+  static async create(clip, signal){
+    if (!clip || clip.freeze) return null;
+    const fs = new ReverseFrameSource();
+    try {
+      const cache = FrameSource._demuxCache;
+      let d;
+      if (cache && clip.file){
+        let p = cache.get(clip.file);
+        if (!p){
+          p = demuxMP4(clip.file).catch(e => { cache.delete(clip.file); throw e; });
+          cache.set(clip.file, p);
+        }
+        d = await p;
+      } else {
+        d = await demuxMP4(clip.file);
+      }
+      const samples = d.samples;
+      if (!samples || !samples.length) return null;
+      const cw = d.track.video.width, chh = d.track.video.height;
+      if (!cw || !chh) return null;
+      // 非方形像素（SAR ≠ 1）時解出影格不帶顯示長寬比，退回 <video> seek 保持正確比例
+      const vw = clip.w || (clip.video && clip.video.videoWidth) || 0;
+      const vh = clip.h || (clip.video && clip.video.videoHeight) || 0;
+      if (vw > 0 && vh > 0){
+        const arV = vw / vh, ar1 = cw / chh, ar2 = chh / cw;
+        if (Math.abs(arV - ar1) / ar1 > 0.01 && Math.abs(arV - ar2) / ar2 > 0.01) return null;
+      }
+      // MP4 edit list（elst）偏移：<video> 會自動扣除第一個 media_time >= 0 的起始位移，sample.cts 不會
+      let tOff = 0;
+      const edits = d.track && Array.isArray(d.track.edits) ? d.track.edits : null;
+      if (edits && edits.length){
+        const e0 = edits.find(e => e && Number.isFinite(e.media_time) && e.media_time >= 0);
+        if (e0 && d.timescale > 0) tOff = e0.media_time / d.timescale;
+      }
+      const frameBytes = cw * chh * 4;
+      const winCap = Math.floor(REV_MAX_WINDOW_BYTES / frameBytes);
+      if (winCap < 4) return null;
+
+      // 建立 GOP 清單（以 is_sync 關鍵幀分界，維持封包解碼序）
+      const keys = [];
+      for (let i = 0; i < samples.length; i++){
+        if (samples[i].is_sync || i === 0) keys.push(i);
+      }
+      const gops = [];
+      for (let k = 0; k < keys.length; k++){
+        const start = keys[k], end = (k + 1 < keys.length) ? keys[k + 1] : samples.length;
+        let minT = Infinity, maxT = -Infinity;
+        for (let i = start; i < end; i++){
+          const st = samples[i].cts / samples[i].timescale;
+          if (st < minT) minT = st;
+          if (st > maxT) maxT = st;
+        }
+        gops.push({ start, end, minT, maxT });
+      }
+
+      const rawIn = Math.max(0, Number(clip.inP) || 0);
+      const rawOut = Math.max(rawIn, Number(clip.outP) || (clip.dur || 0));
+      const inP = rawIn + tOff, outP = rawOut + tOff;
+      const minClipT = Math.max(0, inP - 0.12), maxClipT = outP + 0.12;
+      const activeGops = [];
+      for (let g = 0; g < gops.length; g++){
+        const cur = gops[g];
+        if (cur.maxT >= minClipT && cur.minT <= maxClipT) activeGops.push(g);
+      }
+      if (!activeGops.length) return null;
+      // 若 inP 剛好落在某 GOP 首幀附近，補納前一個 GOP 確保 <= inP 一定有影格可取
+      if (activeGops[0] > 0 && gops[activeGops[0]].minT > inP - 1e-4){
+        activeGops.unshift(activeGops[0] - 1);
+      }
+
+      // 依由晚到早順序把各 GOP 的有效影格切成 <= winCap 的子視窗
+      const windows = [];
+      for (let ai = activeGops.length - 1; ai >= 0; ai--){
+        const gop = gops[activeGops[ai]];
+        const entries = [];
+        for (let i = gop.start; i < gop.end; i++){
+          const st = samples[i].cts / samples[i].timescale;
+          entries.push({ idx: i, ts: st });
+        }
+        entries.sort((a, b) => a.ts - b.ts);
+        let lo = 0, hi = entries.length - 1;
+        while (lo < entries.length && entries[lo].ts < minClipT) lo++;
+        if (lo > 0) lo--; // 保留一幀 <= inP
+        while (hi >= 0 && entries[hi].ts > maxClipT) hi--;
+        if (hi < lo) continue;
+        const slice = entries.slice(lo, hi + 1);
+        const passes = Math.ceil(slice.length / winCap);
+        // 防呆：重解倍數過高（如 4K 超長 GOP）改回退 seekVideo，不硬撐
+        if (passes * (gop.end - gop.start) > REV_MAX_GOP_WORK) return null;
+        for (let endPos = slice.length; endPos > 0; endPos -= winCap){
+          const startPos = Math.max(0, endPos - winCap);
+          const loTs = slice[startPos].ts - 1e-5;
+          const hiTs = slice[endPos - 1].ts + 1e-5;
+          let maxDecIdx = gop.start;
+          for (let j = startPos; j < endPos; j++){
+            if (slice[j].idx > maxDecIdx) maxDecIdx = slice[j].idx;
+          }
+          // 留 B-frame 重排緩衝（+16 封包，最多到 GOP 尾）
+          const stopEnd = Math.min(gop.end, maxDecIdx + 17);
+          windows.push({ gop, loTs, hiTs, stopEnd });
+        }
+      }
+      if (!windows.length) return null;
+
+      const codec = d.track.codec;
+      const cfg = {
+        codec,
+        codedWidth: cw,
+        codedHeight: chh,
+        description: d.description || undefined,
+        hardwareAcceleration: 'prefer-hardware'
+      };
+      const cfgCache = FrameSource._cfgCache;
+      const descKey = d.description ? d.description.byteLength + ':' + d.description[0] + ',' + d.description[d.description.byteLength - 1] : '';
+      const cfgKey = `${codec}|${cw}x${chh}|${descKey}`;
+      let sup = false;
+      if (cfgCache && cfgCache.has(cfgKey)){
+        const cached = cfgCache.get(cfgKey);
+        if (!cached) return null;
+        if (!cached.hw) delete cfg.hardwareAcceleration;
+        sup = true;
+      } else {
+        try { sup = (await VideoDecoder.isConfigSupported(cfg)).supported; } catch(e){}
+        let usedHw = sup;
+        if (!sup){
+          delete cfg.hardwareAcceleration;
+          try { sup = (await VideoDecoder.isConfigSupported(cfg)).supported; } catch(e){}
+          usedHw = false;
+        }
+        if (cfgCache) cfgCache.set(cfgKey, sup ? { hw: usedHw } : null);
+      }
+      if (!sup) return null;
+
+      fs.samples = samples;
+      fs.timescale = d.timescale;
+      fs.tOff = tOff;
+      fs.rot = rotFromMatrix(d.matrix);
+      if (!fs.rot && clip.w && clip.h && clip.w === chh && clip.h === cw) fs.rot = 90;
+      fs.cfg = cfg;
+      fs.signal = signal;
+      fs.windows = windows;
+      fs.winIdx = 0;
+      fs.buf = [];          // [{ bmp, ts }] 升序排列
+      fs.cur = null;        // 目前回傳的 ImageBitmap（供 calibrateRot 讀取）
+      fs.curTs = -1;
+      fs.rts = -1;
+      fs.ok = true;
+      return fs;
+    } catch(e){ fs.close(); return null; }
+  }
+
+  _clearBuf(){
+    for (const item of this.buf){
+      if (item.bmp !== this.cur) try { item.bmp.close(); } catch(_){}
+    }
+    this.buf.length = 0;
+  }
+
+  async _decodeWindow(win){
+    if (this.signal?.aborted) throw new Error('__cancel__');
+    const kept = [];
+    const rawQ = [];
+    let err = null, flushed = false, wake = null;
+    const notify = () => { if (wake){ const fn = wake; wake = null; fn(); } };
+    const dec = new VideoDecoder({
+      output: f => {
+        const ts = f.timestamp / 1e6;
+        if (ts < win.loTs || ts > win.hiTs){ f.close(); notify(); return; }
+        rawQ.push(f);
+        notify();
+      },
+      error: e => { err = e; notify(); }
+    });
+    this._activeDec = dec;
+    const waitEvent = ms => new Promise(resolve => {
+      const done = () => {
+        clearTimeout(timer);
+        this.signal?.removeEventListener('abort', done);
+        if (wake === done) wake = null;
+        resolve();
+      };
+      const timer = setTimeout(done, Math.max(1, ms));
+      wake = done;
+      this.signal?.addEventListener('abort', done, { once:true });
+    });
+    const drainRaw = async () => {
+      while (rawQ.length){
+        const f = rawQ.shift();
+        const ts = f.timestamp / 1e6;
+        try {
+          const bmp = await createImageBitmap(f);
+          kept.push({ bmp, ts });
+        } finally {
+          f.close();
+        }
+      }
+    };
+    try {
+      dec.ondequeue = notify;
+      dec.configure(this.cfg);
+      let next = win.gop.start;
+      const stopEnd = win.stopEnd;
+      let flushing = false;
+      let deadline = performance.now() + DECODE_STALL_MS;
+      while (!err && !flushed){
+        if (this.signal?.aborted) throw new Error('__cancel__');
+        while (next < stopEnd && dec.decodeQueueSize < 16 && rawQ.length < 6){
+          const s = this.samples[next++];
+          dec.decode(new EncodedVideoChunk({
+            type: s.is_sync ? 'key' : 'delta',
+            timestamp: s.cts / s.timescale * 1e6,
+            duration: (s.duration || 0) / s.timescale * 1e6,
+            data: s.data
+          }));
+        }
+        if (rawQ.length){
+          await drainRaw();
+          deadline = performance.now() + DECODE_STALL_MS;
+          continue;
+        }
+        if (next >= stopEnd && !flushing){
+          flushing = true;
+          dec.flush().then(() => { flushed = true; notify(); }, e => { err = e; notify(); });
+        }
+        const pending = dec.decodeQueueSize;
+        await waitEvent(deadline - performance.now());
+        if (this.signal?.aborted) throw new Error('__cancel__');
+        if (rawQ.length || dec.decodeQueueSize < pending || flushed){
+          deadline = performance.now() + DECODE_STALL_MS;
+        } else if (performance.now() >= deadline){
+          err = new Error('倒放解碼器沒有回應');
+          break;
+        }
+      }
+      await drainRaw();
+      if (err) throw err;
+      kept.sort((a, b) => a.ts - b.ts);
+      return kept;
+    } catch(e){
+      for (const f of rawQ) try { f.close(); } catch(_){}
+      rawQ.length = 0;
+      for (const item of kept) try { item.bmp.close(); } catch(_){}
+      throw e;
+    } finally {
+      this._activeDec = null;
+      try { if (dec.state !== 'closed') dec.close(); } catch(_){}
+    }
+  }
+
+  _upright(bmp, ts = this.curTs){
+    if (!bmp || !this.rot) return bmp;
+    const dw = bmp.width, dh = bmp.height;
+    if (!dw || !dh) return bmp;
+    const oW = (this.rot % 180) ? dh : dw, oH = (this.rot % 180) ? dw : dh;
+    if (!this.rcv){ this.rcv = document.createElement('canvas'); this.rctx = null; }
+    if (this.rcv.width !== oW || this.rcv.height !== oH){
+      this.rcv.width = oW; this.rcv.height = oH; this.rctx = null; this.rts = -1;
+    }
+    if (!this.rctx) this.rctx = this.rcv.getContext('2d', { alpha:false });
+    if (this.rts === ts) return this.rcv;
+    this.rts = ts;
+    const g = this.rctx;
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.translate(oW / 2, oH / 2);
+    g.rotate(this.rot * Math.PI / 180);
+    try { g.drawImage(bmp, -dw / 2, -dh / 2, dw, dh); } catch(e){}
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    return this.rcv;
+  }
+
+  async frameAt(t){
+    if (!this.ok) return null;
+    const mt = t + (this.tOff || 0);
+    try {
+      for (;;){
+        if (this.signal?.aborted) throw new Error('__cancel__');
+        // 若目前視窗沒有任何幀、或最早那幀仍比目標 mt 晚，且還有更早視窗可載入，切到下一個更早視窗
+        if ((!this.buf.length || this.buf[0].ts > mt + 1e-9) && this.winIdx < this.windows.length){
+          const prevCur = this.cur;
+          this.cur = null;
+          this._clearBuf();
+          if (prevCur) try { prevCur.close(); } catch(_){}
+          this.buf = await this._decodeWindow(this.windows[this.winIdx++]);
+          continue;
+        }
+        if (!this.buf.length) return this.cur ? this._upright(this.cur, this.curTs) : null;
+        // 丟掉已經過時（比目標 mt 還晚）的尾端幀，只留最後一幀 <= mt + 1e-9
+        while (this.buf.length > 1 && this.buf[this.buf.length - 1].ts > mt + 1e-9){
+          const dropped = this.buf.pop();
+          if (dropped.bmp !== this.cur) try { dropped.bmp.close(); } catch(_){}
+        }
+        const pick = this.buf[this.buf.length - 1];
+        if (this.cur && this.cur !== pick.bmp){
+          // 僅當舊 cur 不在 buf 中時才關閉
+          if (!this.buf.some(x => x.bmp === this.cur)) try { this.cur.close(); } catch(_){}
+        }
+        this.cur = pick.bmp;
+        this.curTs = pick.ts - (this.tOff || 0);
+        return this._upright(this.cur, this.curTs);
+      }
+    } catch(e){
+      if (String(e && e.message) === '__cancel__') throw e;
+      this.close();
+      return null;
+    }
+  }
+
+  close(){
+    this.ok = false;
+    if (this._activeDec){
+      try { if (this._activeDec.state !== 'closed') this._activeDec.close(); } catch(_){}
+      this._activeDec = null;
+    }
+    if (this.buf) this._clearBuf();
+    if (this.cur){ try { this.cur.close(); } catch(_){} this.cur = null; }
   }
 }
 
@@ -20724,6 +21393,7 @@ async function projOpen(id){
     const missing = await deserialize(rec.state, blobs);
     _curProj = { id: rec.id, name: rec.name };
     _undo.length = 0; _redo.length = 0; updateUndoBtns();
+    if (typeof pruneVideoMedia === 'function') pruneVideoMedia();
     updateProjBar();
     render(); refreshProp();
     if (missing.length){
@@ -20777,10 +21447,10 @@ function resetProject(){
   A.musics.forEach(m => m.el.pause());
   A.clips = []; A.titles = []; A.musics = []; A.overlays = []; A.subs = [];
   A.sel = { type:'proj', id:null };
-  if (typeof pruneVideoMedia === 'function') pruneVideoMedia();
   A.playhead = 0; setPlaying(false);
   _curProj = null;
   _undo.length = 0; _redo.length = 0; updateUndoBtns();
+  if (typeof pruneVideoMedia === 'function') pruneVideoMedia();
   updateProjBar();
   render(); refreshProp();
 }
@@ -21337,6 +22007,7 @@ async function projImportFile(file, handle){
     _fh = handle || null;
     _curProj = { id:null, name: (head.name || file.name).replace(/\.nvproj$/i, '') };
     _undo.length = 0; _redo.length = 0; updateUndoBtns();
+    if (typeof pruneVideoMedia === 'function') pruneVideoMedia();
     updateProjBar();
     render(); refreshProp();
     if (missing.length){
@@ -22890,11 +23561,21 @@ let _healLog = [];
 function elReady(el){
   if (!el) return Promise.resolve();
   if (el.tagName === 'IMG') return el.complete ? Promise.resolve()
-    : new Promise(r => { el.addEventListener('load', r, { once:true });
-                         el.addEventListener('error', r, { once:true }); setTimeout(r, 4000); });
+    : new Promise(r => {
+        let done = false;
+        const ok = () => { if (done) return; done = true; clearTimeout(to); el.removeEventListener('load', ok); el.removeEventListener('error', ok); r(); };
+        const to = setTimeout(ok, 4000);
+        el.addEventListener('load', ok); el.addEventListener('error', ok);
+      });
   if (el.readyState >= 2) return Promise.resolve();
-  return new Promise(r => { const ok = () => { el.removeEventListener('loadeddata', ok); r(); };
-                            el.addEventListener('loadeddata', ok); setTimeout(r, 5000); });
+  // seek 中 readyState 會掉回 1，完成時觸發的是 canplay / seeked 而非 loadeddata。
+  return new Promise(r => {
+    let done = false;
+    const evs = ['loadeddata', 'canplay', 'seeked', 'error'];
+    const ok = () => { if (done) return; done = true; clearTimeout(to); for (const ev of evs) el.removeEventListener(ev, ok); r(); };
+    const to = setTimeout(ok, 5000);
+    for (const ev of evs) el.addEventListener(ev, ok);
+  });
 }
 /** 這個元素畫上去會不會弄髒畫布？ */
 function isTainting(el){
@@ -23460,6 +24141,57 @@ async function buildAudio(total){
   master.connect(oc.destination);
 
   const L = layout();
+  // 預解尚未快取的音檔（同檔多段只解一次，同時上限 2 個避免大檔一次撐爆記憶體），建圖順序維持不變。
+  const tasks = [], clipByFile = new Map(), musicByFile = new Map();
+  for (let i = 0; i < A.clips.length; i++){
+    const c = A.clips[i];
+    if (c.muted || c.vol <= 0 || c.freeze) continue;
+    if (c._ab && (sr in c._ab)) continue;
+    if (c.file){
+      let list = clipByFile.get(c.file);
+      if (!list){
+        list = [];
+        clipByFile.set(c.file, list);
+        tasks.push(async () => {
+          const buf = await getClipAudio(list[0], oc);
+          for (let j = 1; j < list.length; j++){
+            const d = list[j];
+            if (!d._ab) d._ab = {};
+            d._ab[sr] = buf;
+            if (sr === 48000){ d.audioBuf = buf; d.audioTried = true; }
+          }
+        });
+      }
+      list.push(c);
+    } else {
+      tasks.push(() => getClipAudio(c, oc));
+    }
+  }
+  for (const m of A.musics){
+    if (m.vol <= 0 || m.buf) continue;
+    if (m.file){
+      let list = musicByFile.get(m.file);
+      if (!list){
+        list = [];
+        musicByFile.set(m.file, list);
+        tasks.push(async () => {
+          const buf = await getMusicAudio(oc, list[0]);
+          for (let j = 1; j < list.length; j++) list[j].buf = buf;
+        });
+      }
+      list.push(m);
+    } else {
+      tasks.push(() => getMusicAudio(oc, m));
+    }
+  }
+  if (tasks.length){
+    let next = 0;
+    const workers = Array.from({ length: Math.min(2, tasks.length) }, async () => {
+      while (next < tasks.length) await tasks[next++]();
+    });
+    await Promise.all(workers);
+  }
+
   for (let i = 0; i < A.clips.length; i++){
     const c = A.clips[i];
     if (c.muted || c.vol <= 0 || c.freeze) continue;
@@ -23684,19 +24416,69 @@ async function startExport(){
     mProg(4, '準備解碼器…');
     for (const m of A.musics) if (m.viz && m.viz !== 'none' && !m._vizSpec && typeof ensureMusicVizData === 'function') await ensureMusicVizData(m);
     const srcs = exportSources;
+    const fastOk = new Set(), failedFs = new Set(), closedFs = new Set(), rotCache = new Map(), openingFs = new Map();
+    FrameSource._demuxCache = new Map();
+    FrameSource._cfgCache = new Map();
+    const Lexp = layout(), cdExp = clipsDur(), totExp = totalDur();
+    const keepUntil = new Map(), vidSchedule = [];
     let vidN = 0, fellBack = false;
-    for (const c of A.clips){
+    for (let i = 0; i < A.clips.length; i++){
+      const c = A.clips[i];
       if (!c.video) continue;
       vidN++;
-      if (c.reverse) continue;
-      if (cancelExport) break;
-      const fsrc = await FrameSource.create(c, decodeAbort.signal);
-      if (fsrc) srcs.set(c.id, fsrc);
-      else _healLog.push(`${c.name}：拆解不開，用逐幀 seek`);
+      const q = Lexp[i];
+      let end = q.end + 0.05;
+      const ni = nextClipIndex(i, Lexp);
+      if (ni >= 0){
+        const nq = Lexp[ni], nc = A.clips[ni];
+        if (nc.joinIntro && nq.inDur > 0 && Math.abs(q.end - nq.startAt) < 1e-6){
+          end = Math.max(end, nq.startAt + nq.inDur + 0.05);
+        }
+      }
+      keepUntil.set(c.id, end);
+      vidSchedule.push({ c, startAt: q.startAt });
     }
+    vidSchedule.sort((a, b) => a.startAt - b.startAt);
+    let schedIdx = 0;
+    if (totExp > cdExp + 0.05 && typeof tailHoldState === 'function'){
+      const th0 = tailHoldState(cdExp + 0.06);
+      if (th0){
+        for (const act of th0.acts){
+          if (act.a?.clip?.video) keepUntil.set(act.a.clip.id, Infinity);
+          if (act.b?.clip?.video) keepUntil.set(act.b.clip.id, Infinity);
+        }
+      }
+    }
+    const ensureFrameSource = async c => {
+      if (!c.video || failedFs.has(c.id) || closedFs.has(c.id)) return null;
+      let fsrc = srcs.get(c.id);
+      if (fsrc) return fsrc;
+      if (openingFs.has(c.id)) return await openingFs.get(c.id);
+      if (cancelExport) return null;
+      const p = (async () => {
+        const fs = c.reverse
+          ? await ReverseFrameSource.create(c, decodeAbort.signal)
+          : await FrameSource.create(c, decodeAbort.signal);
+        if (fs){
+          if (cancelExport || closedFs.has(c.id)){ fs.close(); return null; }
+          srcs.set(c.id, fs);
+          fastOk.add(c.id);
+          if (c.file && rotCache.has(c.file)){
+            fs.rot = rotCache.get(c.file);
+            fs.calDone = true;
+          }
+          return fs;
+        }
+        failedFs.add(c.id);
+        _healLog.push(`${c.name}：${c.reverse ? '倒放改用逐幀 seek' : '拆解不開，用逐幀 seek'}`);
+        return null;
+      })();
+      openingFs.set(c.id, p);
+      try { return await p; } finally { openingFs.delete(c.id); }
+    };
     const pickFrame = async ref => {
       const c = ref.clip;
-      const fsrc = srcs.get(c.id);
+      const fsrc = await ensureFrameSource(c);
       if (fsrc){
         const f = await fsrc.frameAt(ref.t);
         if (f){
@@ -23706,16 +24488,19 @@ async function startExport(){
             fsrc.calDone = true;
             const cal = await calibrateRot(c, fsrc, ref.t);
             if (!cal) _healLog.push(`${c.name}：轉正角度比對不出來，沿用 ${fsrc.rot}°`);
-            else if (cal.rot !== fsrc.rot){
-              _healLog.push(`${c.name}：矩陣說 ${fsrc.rot}°，實測 ${cal.rot}°，以實測為準 ${JSON.stringify(cal.errs)}`);
-              fsrc.rot = cal.rot; fsrc.rts = -1;
-              c.exportSrc = fsrc._upright(fsrc.cur);       // 用修正後的角度重畫這一幀
-              return;
-            } else _healLog.push(`${c.name}：轉正 ${cal.rot}° 已實測確認`);
+            else {
+              if (c.file) rotCache.set(c.file, cal.rot);
+              if (cal.rot !== fsrc.rot){
+                _healLog.push(`${c.name}：矩陣說 ${fsrc.rot}°，實測 ${cal.rot}°，以實測為準 ${JSON.stringify(cal.errs)}`);
+                fsrc.rot = cal.rot; fsrc.rts = -1;
+                c.exportSrc = fsrc._upright(fsrc.cur);       // 用修正後的角度重畫這一幀
+                return;
+              } else _healLog.push(`${c.name}：轉正 ${cal.rot}° 已實測確認`);
+            }
           }
           c.exportSrc = f; return;
         }
-        srcs.delete(c.id); fsrc.close();      // 取不到幀就退回 seek
+        srcs.delete(c.id); fastOk.delete(c.id); failedFs.add(c.id); fsrc.close();      // 取不到幀就退回 seek
         fellBack = true;
         _healLog.push(`${c.name}：連續解碼取不到畫面，改用逐幀 seek（會比較慢）`);
       }
@@ -23724,7 +24509,9 @@ async function startExport(){
     };
     A.musics.forEach(m => m.el.pause());
 
+    if (typeof setExportLayoutCache === 'function') setExportLayoutCache(true);
     const gop = Math.max(1, Math.round(fps * 2));
+    let lastProgT = t0;
     for (let f = 0; f < nFrames; f++){
       if (cancelExport) throw new Error('__cancel__');
       if (encErr) throw encErr;
@@ -23736,15 +24523,33 @@ async function startExport(){
         const th = tailHoldState(T);
         if (th && th.alpha > 0.002) acts = th.acts;
       }
+      const refs = [];
       for (const act of acts){                                   // 圖片片段不用取幀，直接畫
-        if (act.a.clip.video) await pickFrame(act.a);
-        if (act.b && act.b.clip.video) await pickFrame(act.b);
+        if (act.a.clip.video) refs.push(act.a);
+        if (act.b && act.b.clip.video) refs.push(act.b);
+      }
+      if (refs.length === 1) await pickFrame(refs[0]);
+      else if (refs.length > 1) await Promise.all(refs.map(pickFrame));
+      // 提前 0.8 秒背景預開下一段解碼器（同時活躍數不超過 3），讓切點不卡頓。
+      while (schedIdx < vidSchedule.length && vidSchedule[schedIdx].startAt <= T + 0.8 && (srcs.size + openingFs.size) < 3){
+        const nextC = vidSchedule[schedIdx++].c;
+        if (!srcs.has(nextC.id) && !openingFs.has(nextC.id) && !closedFs.has(nextC.id) && !failedFs.has(nextC.id)){
+          ensureFrameSource(nextC).catch(() => {});
+        }
       }
       msDecode += performance.now() - _t;
 
       _t = performance.now();
       renderFrame(ctx, T, w, h);
       msRender += performance.now() - _t;
+      // 已播畢且不再被轉場／片尾定格需要的片段，立即釋放硬體解碼器與影格池。
+      for (const [id, fsrc] of srcs){
+        if (T > (keepUntil.get(id) ?? Infinity)){
+          fsrc.close(); srcs.delete(id); closedFs.add(id);
+          const cl = A.clips.find(x => x.id === id);
+          if (cl) cl.exportSrc = null;
+        }
+      }
       _t = performance.now();
 
       let frame;
@@ -23771,16 +24576,20 @@ async function startExport(){
       await drain(vEnc, 14);
       msEncode += performance.now() - _t;
 
-      if (f % 3 === 0 || f === nFrames - 1){
+      const nowP = performance.now();
+      if (f === 0 || f === nFrames - 1 || nowP - lastProgT >= 90){
+        lastProgT = nowP;
         const pct = (f + 1) / nFrames * 90;
-        const el = (performance.now() - t0) / 1000;
+        const el = (nowP - t0) / 1000;
         const eta = f > 4 ? Math.round(el / (f + 1) * (nFrames - f - 1)) : null;
         mProg(pct, `影格 ${f+1} / ${nFrames}　已用 ${Math.round(el)} 秒` +
               (eta !== null ? `　預估剩 ${eta} 秒` : '') +
               `　${(f + 1) / Math.max(0.001, el) | 0} fps`);
-        await yieldNow();          // 不要用 setTimeout，背景分頁會被節流到 1 秒
       }
+      // 維持高頻事件迴圈讓出讓解碼／編碼回呼即時執行，只把 DOM 進度寫入節流在 ~90ms。
+      if (f % 3 === 0 || f === nFrames - 1) await yieldNow();
     }
+    if (typeof setExportLayoutCache === 'function') setExportLayoutCache(false);
     await vEnc.flush();
     vEnc.close();
 
@@ -23798,11 +24607,12 @@ async function startExport(){
       const L0 = pcm.getChannelData(0);
       const R0 = pcm.numberOfChannels > 1 ? pcm.getChannelData(1) : L0;
       const CH = 1024;
+      const chunkBuf = new Float32Array(CH * 2);
       for (let off = 0; off < len; off += CH){
         if (cancelExport) throw new Error('__cancel__');
         if (aErr) throw aErr;
         const n = Math.min(CH, len - off);
-        const data = new Float32Array(n * 2);
+        const data = n === CH ? chunkBuf : new Float32Array(n * 2);
         data.set(L0.subarray(off, off + n), 0);
         data.set(R0.subarray(off, off + n), n);
         const ad = new AudioData({
@@ -23825,7 +24635,7 @@ async function startExport(){
 
     const mb = (blob.size / 1048576).toFixed(1);
     const secs = Math.round((performance.now() - t0) / 1000);
-    const fastN = srcs.size;  // 逐段退回後，只有實際留在連續解碼的來源仍在 map 裡
+    const fastN = fastOk.size;  // 逐段退回後，只計入全程維持連續解碼的段落數
     const speed = fastN === vidN && vidN > 0 ? '連續解碼'
                 : fastN > 0 || fellBack ? `連續解碼 ${fastN}/${vidN} 段，其餘逐幀`
                 : '逐幀模式';
@@ -23852,6 +24662,9 @@ async function startExport(){
       mDone('匯出失敗', '', `<span style="color:var(--danger)">${esc(err.message || err)}</span>`);
     }
   } finally {
+    if (typeof setExportLayoutCache === 'function') setExportLayoutCache(false);
+    FrameSource._demuxCache = null;
+    FrameSource._cfgCache = null;
     try { for (const fsrc of exportSources.values()) fsrc.close(); } catch(e){}
     for(const enc of [activeVideoEncoder,activeAudioEncoder]){try{if(enc&&enc.state!=='closed')enc.close()}catch(e){}}
     A.clips.forEach(c => { c.exportSrc = null; });
