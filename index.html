@@ -497,7 +497,7 @@ select option.miss{color:var(--fg3)}
       </div>
       <div class="ph">片段 <span class="spacer"></span><span id="clipCount" style="font-weight:400">0</span></div>
       <div class="pb">
-        <div class="drop" id="drop">拖放影片 / 聲音到這裡<br>或點擊選擇檔案
+        <div class="drop" id="drop">拖放影片 / 圖片 / 聲音到這裡<br>或點擊選擇檔案
           <div class="hint" style="margin-top:5px">音檔會自動放到音軌，SRT 會變成字幕</div></div>
         <div id="clipList" style="margin-top:10px"></div>
       </div>
@@ -724,7 +724,7 @@ select option.miss{color:var(--fg3)}
 
 <div id="toast"></div>
 <input type="file" id="fileAny" multiple class="hide"
-       accept="video/*,audio/*,.srt,.vtt,.mp4,.mov,.webm,.mkv,.m4v,.mp3,.wav,.m4a,.aac,.ogg,.flac">
+       accept="video/*,audio/*,image/*,.srt,.vtt,.mp4,.mov,.webm,.mkv,.m4v,.mp3,.wav,.m4a,.aac,.ogg,.flac">
 <input type="file" id="fileVideo" accept="video/*" multiple class="hide">
 <input type="file" id="fileAudio" accept="audio/*,.webm,.mp3,.wav,.m4a,.aac,.ogg,.flac,.opus" multiple class="hide">
 <input type="file" id="fileImage" accept="image/*" multiple class="hide">
@@ -4234,7 +4234,7 @@ const I18N_EN = `NiVedit_Pro — 網頁版影音編輯器	NiVedit_Pro — Web Vi
 另存成新的專案	Save as a new project
 另存	Save As
 片段	Clips
-拖放影片 / 聲音到這裡	Drop video / audio here
+拖放影片 / 圖片 / 聲音到這裡	Drop video / images / audio here
 或點擊選擇檔案	or click to choose files
 音檔會自動放到音軌，SRT 會變成字幕	Audio goes to a music track, SRT becomes subtitles
 點一下可以收起來	Click to collapse
@@ -4748,7 +4748,6 @@ px 寬	px wide on screen
 診斷失敗：	Diagnostics failed: 
 已複製，可以直接貼上	Copied — ready to paste
 診斷資訊	Diagnostic report
-目前還沒有影片，要直接用圖片開始嗎？	There is no video yet. Start with an image instead?
 先加入影片或圖片，再放疊圖	Add a video or image before adding an overlay
 先加入影片再放字幕	Add a video before adding subtitles
 先加入影片再放標題	Add a video before adding a title
@@ -5330,7 +5329,8 @@ GIF 動畫會循環播放至疊圖結束，預覽與匯出同步。	GIF animatio
 動畫效果已分割	Animation effect split
 動畫效果	Animation effects
 這一軌的圖片會疊在影片上方 —— 按上面「＋ 動畫效果」	Images on this track sit on top of the video — use "+ Animation effect" above
-圖片請用「＋ 圖片」或「＋ 動畫效果」加入	Use "+ Image" or "+ Animation effect" to add pictures
+圖片已加入圖片軌；GIF 要會動請用「＋ 動畫效果」	Image added to the image track. For an animated GIF, use "+ Animation effect"
+讀不到影片畫面，可能是這個瀏覽器不支援的 HEVC 格式	no video picture found; it may be HEVC, which this browser does not support
 方塊也可以直接在「動畫效果」軌上拖，兩端拉長縮短。	You can also drag the block on the Animation effect track, or drag its edges to resize.
 移除這張動畫效果	Remove this animation effect
 層，數字越大越前面。動畫效果永遠在影片之上、標題之下。	 — a higher number is nearer the front. Animation effects always sit above the video and below titles.
@@ -8846,9 +8846,12 @@ async function addAnyFiles(files){
   const im = fs.filter(f => f.type.startsWith('image/') || /\.(png|jpe?g|gif|webp|bmp|avif)$/i.test(f.name));
   const vi = fs.filter(f => !au.includes(f) && !im.includes(f) && !sr.includes(f) && !pj.includes(f));
   if (vi.length) await addVideoFiles(vi);
-  // 拖放這條路只收影片與聲音。圖片仍然要先挑出來（不然 .png 會落進 vi 被當成影片去解碼，
-  // 得到的是「瀏覽器無法解碼這個檔案」這種看不懂的錯），挑出來之後明說要走哪個按鈕。
-  if (im.length) toast('圖片請用「＋ 圖片」或「＋ 動畫效果」加入', true);
+  // 圖片要先挑出來（不然 .png 會落進 vi 被當成影片去解碼），再走跟「＋ 圖片」一樣的路。
+  if (im.length){
+    const before = A.clips.length;
+    await addImageFiles(im);
+    if (A.clips.length > before) toast('圖片已加入圖片軌；GIF 要會動請用「＋ 動畫效果」');
+  }
   for (const f of au) await addMusicFile(f);
   for (const f of sr) await importSRT(f);
   if (pj.length && typeof projImportFile === 'function') await projImportFile(pj[0]);
@@ -8878,10 +8881,10 @@ function addVideo(file){
     // 設了反而讓 CORS 檢查過不了，畫面照放但畫布會被當成被汙染，匯出就死。
     // 萬一某個環境相反，匯出前的 healSources() 會實測後自動換掉。
     v.src = url; v.preload = 'auto'; v.playsInline = true; v.muted = true;
-    const fail = () => {
+    const fail = msg => {
       clearTimeout(timer);v.onerror=null;v.onloadedmetadata=null;
       v.removeAttribute('src');v.load();v.remove();URL.revokeObjectURL(url);
-      rej(new Error('瀏覽器無法解碼這個檔案'));
+      rej(new Error(typeof msg === 'string' ? msg : '瀏覽器無法解碼這個檔案'));
     };
     const timer=setTimeout(fail,15000);
     v.onerror = fail;
@@ -8891,6 +8894,8 @@ function addVideo(file){
       // 修畫布汙染），沒拆掉的話「建立片段」會再跑一次，片段就無限增生。
       v.onloadedmetadata = null; v.onerror = null;
       if (!isFinite(v.duration) || v.duration <= 0) return fail();
+      // 不支援 HEVC 的瀏覽器仍會解出聲音、照樣觸發 loadedmetadata，只是畫面尺寸是 0。
+      if (!v.videoWidth || !v.videoHeight) return fail('讀不到影片畫面，可能是這個瀏覽器不支援的 HEVC 格式');
       const c = {
         id: uid(), kind: 'video', name: file.name, file, url, video: v, el: v, fxMix:true, joinIntro:true,
         dur: v.duration, w: v.videoWidth, h: v.videoHeight,
@@ -19197,7 +19202,7 @@ function initUI(){
   $('#btnAddMusic').onclick = openMusicLibrary;
   initMusicLibrary();
   initExampleProject();
-  $('#btnAddImage').onclick = () => { if (!A.clips.length && !confirm('目前還沒有影片，要直接用圖片開始嗎？')) return; $('#fileImage').click(); };
+  $('#btnAddImage').onclick = () => $('#fileImage').click();
   $('#btnAddOverlay').onclick = openEffectLibrary;
   initEffectLibrary();
   $('#fileImage').onchange = e => { addImageFiles(e.target.files); e.target.value = ''; };
@@ -21446,6 +21451,8 @@ function resetProject(){
   A.clips.forEach(c => { if (c.video) c.video.pause(); });
   A.musics.forEach(m => m.el.pause());
   A.clips = []; A.titles = []; A.musics = []; A.overlays = []; A.subs = [];
+  // 浮水印與進度條屬於上一個專案，不帶進新專案；比例、解析度等輸出設定保留
+  Object.assign(A.proj, { wmText:'', wmPos:'br', wmOpa:0.72, pbMode:'none', pbColor:'#38bdf8', pbPos:'bottom' });
   A.sel = { type:'proj', id:null };
   A.playhead = 0; setPlaying(false);
   _curProj = null;
@@ -21476,7 +21483,8 @@ async function showNewDialog(){
       `<div style="display:flex;gap:6px;justify-content:flex-end;margin-top:14px">
          <button id="npSkip">先不指定，直接開始</button>
          <button class="pri" id="npCreate">建立</button></div>`;
-    $('#npPick').onclick = async () => { if (await ensureDir(true, !!_dir)) draw(); };
+    // 不支援資料夾存取的瀏覽器沒有這顆按鈕
+    if (hasFS) $('#npPick').onclick = async () => { if (await ensureDir(true, !!_dir)) draw(); };
     $('#npSkip').onclick = () => { $('#pmask').classList.remove('on'); $('#pfoot').classList.remove('hide');
                                    resetProject(); toast('已建立新專案（尚未指定存放位置）'); };
     $('#npCreate').onclick = async () => {
