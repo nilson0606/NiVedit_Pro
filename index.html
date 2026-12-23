@@ -5275,6 +5275,8 @@ GIF 動畫會循環播放至疊圖結束，預覽與匯出同步。	GIF animatio
 標題構圖（起點）	Title framing (start)
 快速對位（終點）	Quick align (end)
 選擇位置並儲存	Choose location and save
+直接下載	Download directly
+已交由瀏覽器下載，請到下載紀錄確認。	Sent to the browser as a download. Check your download history.
 選擇資料夾與檔名；同名檔案會詢問是否覆蓋，不覆蓋請改名。	Choose a folder and filename. Confirm replacement for an existing file, or decline and rename.
 影片已編碼完成，尚未儲存。	Video encoding is complete. The file has not been saved yet.
 正在儲存影片…	Saving video…
@@ -23420,14 +23422,21 @@ function offerExportSave(blob, name){
   const status = document.createElement('div');
   status.className = 'hint'; status.style.marginTop = '10px';
   status.setAttribute('role', 'status');
+  // 一般下載連結一律提供：另存視窗打不開的環境（自動化、內嵌瀏覽器）也拿得到檔案。
+  // 網址在完成視窗關閉一分鐘後才釋放，重複下載、大檔寫入都不會中斷。
+  const url = URL.createObjectURL(blob), link = document.createElement('a');
+  link.id = 'mDownloadExport'; link.href = url; link.download = name;
+  link.textContent = '直接下載';
+  link.style.cssText = 'color:var(--acc);margin-left:12px';
+  $('#mClose').addEventListener('click', () => setTimeout(() => URL.revokeObjectURL(url), 60000), { once:true });
   if (typeof window.showSaveFilePicker !== 'function'){
-    const url = URL.createObjectURL(blob), a = document.createElement('a');
-    a.href = url; a.download = name; a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    link.style.marginLeft = '0';
+    link.click();
     status.textContent = '此瀏覽器不支援選擇儲存位置，已交由瀏覽器下載。';
-    box.append(status); $('#mLog').append(box);
+    box.append(link, status); $('#mLog').append(box);
     return;
   }
+  link.onclick = () => { status.textContent = '已交由瀏覽器下載，請到下載紀錄確認。'; };
   $('#mClose').textContent = '關閉';
   const button = document.createElement('button');
   button.id = 'mSaveExport'; button.className = 'pri';
@@ -23437,7 +23446,7 @@ function offerExportSave(blob, name){
   help.textContent = '選擇資料夾與檔名；同名檔案會詢問是否覆蓋，不覆蓋請改名。';
   status.id = 'mSaveStatus';
   status.textContent = '影片已編碼完成，尚未儲存。';
-  box.append(button, help, status); $('#mLog').append(box);
+  box.append(button, link, help, status); $('#mLog').append(box);
   button.onclick = async () => {
     if (button.disabled) return;
     button.disabled = true; $('#mClose').disabled = true;
