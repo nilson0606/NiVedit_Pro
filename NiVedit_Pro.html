@@ -4752,7 +4752,6 @@ px 寬	px wide on screen
 先加入影片再放字幕	Add a video before adding subtitles
 先加入影片再放標題	Add a video before adding a title
 — 網頁版影音編輯器	 — Web Video Editor
-⚠ 此瀏覽器不支援 WebCodecs，無法匯出（請用 Chrome / Edge）	⚠ This browser has no WebCodecs, so export will not work (use Chrome or Edge)
 WebCodecs 就緒 · 影片不會離開這台電腦	WebCodecs ready · your video never leaves this computer
 標題ABC	TitleABC
 轉場（共	Transitions (
@@ -5095,7 +5094,6 @@ AAC 編碼器不可用，這次匯出「沒有聲音軌」。部分平台（尤�
 」重新接上素材後解碼成功	” decoded fine after reconnecting the media
 」還是解不出來：	” still will not decode: 
 先加入影片再匯出	Add a video before exporting
-這個瀏覽器不支援 WebCodecs，請改用 Chrome 或 Edge	This browser has no WebCodecs — please use Chrome or Edge
 影片長度太短	The movie is too short
 取消中…	Cancelling…
 正在確認編碼器…	Checking the encoder…
@@ -6557,7 +6555,18 @@ English / 繁體中文	English / Traditional Chinese
 • 標題＆字幕：20 大範例壓軸史詩謝幕大字＋高空風場音效＋極光波頻譜	• Closing titles for the 20-example collection, high-altitude wind and aurora waves
 精緻悅耳	Polished & lush
 精緻動畫 · 6	Polished motion · 6
-精緻動畫	Polished motion`;
+精緻動畫	Polished motion
+⚠ 此瀏覽器不支援 WebCodecs，無法匯出（請用 Chrome / Edge，或 Safari 26 以上）	⚠ This browser has no WebCodecs, so export will not work (use Chrome, Edge, or Safari 26+)
+這個瀏覽器不支援 WebCodecs，請改用 Chrome、Edge，或 Safari 26 以上	This browser has no WebCodecs — please use Chrome, Edge, or Safari 26+
+已啟用 Safari 相容模式 · 影片不會離開這台電腦	Safari compatibility mode on · your video never leaves this computer
+已啟用相容模式 · 影片不會離開這台電腦	Compatibility mode on · your video never leaves this computer
+畫面效果改用內建濾鏡	Visual effects use the built-in filter engine
+聲音改用內建編碼器	Audio uses the built-in encoder
+動畫改用逐格解碼	Animations are decoded frame by frame
+存檔改用瀏覽器下載	Saving uses browser downloads
+正在載入聲音編碼工具（首次約 43 MB）…	Loading the audio encoder (about 43 MB the first time)…
+聲音編碼工具無法使用，這次匯出「沒有聲音軌」。請更新到 Safari 26 以上，或改用 Chrome / Edge。	The audio encoder is unavailable, so this export has no audio track. Update to Safari 26+ or use Chrome / Edge.
+Safari 可能會自動清除久未開啟的網站資料。重要專案請用「開啟」→「匯出專案檔」另存一份。	Safari may clear data for sites you have not opened in a while. For important projects, use “Open” → “Export project file” to keep a copy.`;
 
 </script>
 <script>
@@ -6796,6 +6805,357 @@ function themeInit(){
   // 空白鍵保留原生按鈕操作，不讓時間軸快捷鍵攔走。
   b.addEventListener('keydown', e => { if (e.code === 'Space') e.stopPropagation(); });
   updateThemeButton();
+}
+
+</script>
+<script>
+/* ==========================================================================
+   NiVedit — 瀏覽器能力自動偵測與 Safari（WebKit）相容層
+
+   原則：偵測「功能」，不看瀏覽器名稱。功能齊全的瀏覽器（Chrome／Edge）
+   這個檔案只跑一次偵測，什麼都不改，畫面與速度跟以前完全相同。
+
+   Safari 的 2D 畫布沒有 ctx.filter，設了不會報錯，只是模糊／調色／負片
+   統統沒作用。這裡把 filter 補回 CanvasRenderingContext2D：
+     繪圖指令先畫到一張離屏圖層 → WebGL 套濾鏡 → 再貼回原畫布
+   透明度、合成模式、裁切區與陰影都由原畫布套用，順序跟原生 filter 一樣，
+   所以 30_render.js 四十幾處用法一行都不用改，預覽與匯出也仍是同一條路。
+   ========================================================================== */
+'use strict';
+
+const NVENV = (() => {
+  const ua = navigator.userAgent;
+  // 名稱只拿來決定提示文字怎麼寫，不影響任何功能判斷
+  const safari = /AppleWebKit/.test(ua) && /Version\/[\d.]+.*Safari/.test(ua) && !/Chrom(e|ium)|CriOS|Edg|Android/.test(ua);
+  let nativeFilter = false;
+  try {
+    const x = document.createElement('canvas').getContext('2d', { willReadFrequently:true });
+    if ('filter' in x){
+      x.filter = 'invert(1)'; x.fillStyle = '#000'; x.fillRect(0, 0, 2, 2);
+      nativeFilter = x.getImageData(0, 0, 1, 1).data[0] > 200;      // 實際畫過才算數
+    }
+  } catch(e){}
+  return {
+    safari, nativeFilter,
+    videoEncoder: typeof VideoEncoder !== 'undefined',
+    audioEncoder: typeof AudioEncoder !== 'undefined',
+    imageDecoder: typeof ImageDecoder !== 'undefined',
+    savePicker: typeof window.showSaveFilePicker === 'function',
+    dirPicker: typeof window.showDirectoryPicker === 'function',
+    filterMode: nativeFilter ? 'native' : 'none'                    // native / webgl / cpu / none
+  };
+})();
+
+if (!NVENV.nativeFilter) (() => {
+  const P = CanvasRenderingContext2D.prototype, N = {};
+  for (const m of ['save','restore','drawImage','fill','stroke','fillRect','strokeRect','fillText','strokeText',
+    'beginPath','closePath','moveTo','lineTo','bezierCurveTo','quadraticCurveTo','arc','arcTo','ellipse','rect','roundRect'])
+    if (P[m]) N[m] = P[m];
+
+  /* ── 濾鏡字串 → 步驟 ──────────────────────────────────────
+     矩陣照 CSS Filter Effects 規格，每一步各自夾在 0～1，跟原生的結果一致。 */
+  const lum = (a, r, g, b) => [                                      // saturate / grayscale 共用的亮度混合
+    r + (1 - r) * a, g * (1 - a), b * (1 - a), 0,
+    r * (1 - a), g + (1 - g) * a, b * (1 - a), 0,
+    r * (1 - a), g * (1 - a), b + (1 - b) * a, 0];
+  const gain = (k, o) => [k,0,0,o, 0,k,0,o, 0,0,k,o];
+  const COLOR = {
+    brightness: v => gain(v, 0),
+    contrast:   v => gain(v, 0.5 - 0.5 * v),
+    invert:     v => { v = Math.min(1, v); return gain(1 - 2 * v, v); },
+    saturate:   v => lum(v, 0.213, 0.715, 0.072),
+    grayscale:  v => lum(1 - Math.min(1, v), 0.2126, 0.7152, 0.0722),
+    sepia: v => { const k = 1 - Math.min(1, v); return [
+      0.393 + 0.607 * k, 0.769 - 0.769 * k, 0.189 - 0.189 * k, 0,
+      0.349 - 0.349 * k, 0.686 + 0.314 * k, 0.168 - 0.168 * k, 0,
+      0.272 - 0.272 * k, 0.534 - 0.534 * k, 0.131 + 0.869 * k, 0]; },
+    'hue-rotate': v => { const a = v * Math.PI / 180, c = Math.cos(a), s = Math.sin(a); return [
+      0.213 + c * 0.787 - s * 0.213, 0.715 - c * 0.715 - s * 0.715, 0.072 - c * 0.072 + s * 0.928, 0,
+      0.213 - c * 0.213 + s * 0.143, 0.715 + c * 0.285 + s * 0.140, 0.072 - c * 0.072 - s * 0.283, 0,
+      0.213 - c * 0.213 - s * 0.787, 0.715 - c * 0.715 + s * 0.715, 0.072 + c * 0.928 + s * 0.072, 0]; }
+  };
+  const MAXC = 6, parsed = new Map();
+  /** → { steps:[{ blur } | { mats:[…] }], pad }；沒有作用的濾鏡回傳 null */
+  function parse(str){
+    if (parsed.has(str)) return parsed.get(str);
+    const steps = []; let pad = 0;
+    const re = /([a-z-]+)\(\s*([-+\d.e]+)\s*(%|px|deg)?\s*\)/gi;
+    for (let m; (m = re.exec(str)); ){
+      const fn = m[1].toLowerCase(), v = parseFloat(m[2]) / (m[3] === '%' ? 100 : 1);
+      if (!Number.isFinite(v)) continue;
+      if (fn === 'blur'){
+        if (v > 0.05){ steps.push({ blur:v }); pad += Math.ceil(v * 3); }
+      } else if (COLOR[fn]){
+        const last = steps[steps.length - 1], mat = COLOR[fn](fn === 'hue-rotate' ? v : Math.max(0, v));
+        if (last && last.mats && last.mats.length < MAXC) last.mats.push(mat); else steps.push({ mats:[mat] });
+      }
+    }
+    const out = steps.length ? { steps, pad } : null;
+    if (parsed.size > 400) parsed.clear();                           // 動畫每格的半徑都不同，別無限長大
+    parsed.set(str, out);
+    return out;
+  }
+
+  /* ── WebGL ─────────────────────────────────────────────── */
+  let G = null, glDead = false;
+  function openGL(){
+    if (G && !G.gl.isContextLost()) return G;
+    if (glDead) return null;
+    G = null;
+    const cv = document.createElement('canvas');
+    const gl = cv.getContext('webgl', { alpha:true, premultipliedAlpha:true, antialias:false, depth:false, stencil:false });
+    if (!gl){ glDead = true; return null; }
+    const VS = 'attribute vec2 p;varying vec2 u;uniform float flip;void main(){u=p*.5+.5;gl_Position=vec4(p.x,p.y*flip,0.,1.);}';
+    const build = fs => {
+      const pr = gl.createProgram();
+      for (const [t, src] of [[gl.VERTEX_SHADER, VS], [gl.FRAGMENT_SHADER, 'precision highp float;varying vec2 u;uniform sampler2D t;' + fs]]){
+        const s = gl.createShader(t); gl.shaderSource(s, src); gl.compileShader(s); gl.attachShader(pr, s);
+      }
+      gl.bindAttribLocation(pr, 0, 'p'); gl.linkProgram(pr);
+      if (!gl.getProgramParameter(pr, gl.LINK_STATUS)) throw new Error('filter shader: ' + gl.getProgramInfoLog(pr));
+      const loc = {}; for (const n of ['flip','m','n','step','sig']) loc[n] = gl.getUniformLocation(pr, n);
+      return { pr, loc };
+    };
+    try {
+      G = { cv, gl, tex:new Map(), bytes:0,
+        copy: build('void main(){gl_FragColor=texture2D(t,u);}'),
+        color: build(`uniform vec4 m[${MAXC * 3}];uniform int n;void main(){vec4 c=texture2D(t,u);if(c.a<=0.){gl_FragColor=vec4(0.);return;}` +
+          `vec4 v=vec4(c.rgb/c.a,1.);for(int i=0;i<${MAXC};i++){if(i>=n)break;` +
+          'v.rgb=clamp(vec3(dot(m[i*3],v),dot(m[i*3+1],v),dot(m[i*3+2],v)),0.,1.);}gl_FragColor=vec4(v.rgb*c.a,c.a);}'),
+        blur: build('uniform vec2 step;uniform float sig;void main(){vec4 s=texture2D(t,u);float w=1.;for(int i=1;i<=20;i++){float x=float(i);' +
+          'if(x>sig*3.+.5)break;float k=exp(-x*x/(2.*sig*sig));w+=2.*k;' +
+          // 圖層外面是透明的，不能讓邊緣像素被拉長
+          'vec2 a=u+step*x,b=u-step*x;if(a.x<=1.&&a.y<=1.)s+=k*texture2D(t,a);if(b.x>=0.&&b.y>=0.)s+=k*texture2D(t,b);}gl_FragColor=s/w;}') };
+    } catch(e){ console.warn('[filter]', e); G = null; glDead = true; return null; }
+    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 3,-1, -1,3]), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);         // 模糊要在預乘狀態下做，邊緣才不會發黑
+    gl.disable(gl.BLEND);
+    G.src = newTex(gl);
+    return G;
+  }
+  function newTex(gl){
+    const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
+    for (const k of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, k, gl.LINEAR);
+    for (const k of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D, k, gl.CLAMP_TO_EDGE);
+    return t;
+  }
+  /** 每種尺寸兩張輪流用的暫存材質 */
+  function target(g, w, h, avoid){
+    const gl = g.gl, key = w + 'x' + h;
+    let set = g.tex.get(key);
+    if (!set){
+      set = [0, 1].map(() => {
+        const t = newTex(gl); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+        const f = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, f);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
+        return { t, f, w, h };
+      });
+      g.tex.set(key, set); g.bytes += w * h * 8;
+    }
+    return set[0].t === avoid ? set[1] : set[0];
+  }
+  function runGL(layer, w, h, steps){
+    const g = openGL();
+    if (!g) return null;
+    const gl = g.gl;
+    if (g.bytes > 200 * 1024 * 1024){                                // 只在開工前清，中途清會刪到正在用的那張
+      for (const s of g.tex.values()) for (const o of s){ gl.deleteTexture(o.t); gl.deleteFramebuffer(o.f); }
+      g.tex.clear(); g.bytes = 0;
+    }
+    if (g.cv.width < w || g.cv.height < h){ g.cv.width = Math.max(g.cv.width, w); g.cv.height = Math.max(g.cv.height, h); }
+    gl.bindTexture(gl.TEXTURE_2D, g.src);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, layer);
+    let cur = { t:g.src, w, h };
+    const pass = (prog, ow, oh, set) => {
+      const o = target(g, ow, oh, cur.t);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, o.f); gl.viewport(0, 0, ow, oh);
+      gl.useProgram(prog.pr); gl.uniform1f(prog.loc.flip, 1);
+      if (set) set(prog.loc);
+      gl.bindTexture(gl.TEXTURE_2D, cur.t); gl.drawArrays(gl.TRIANGLES, 0, 3);
+      cur = o;
+    };
+    for (const s of steps){
+      if (s.mats){
+        const u = new Float32Array(MAXC * 12); s.mats.forEach((m, i) => u.set(m, i * 12));
+        pass(g.color, w, h, l => { gl.uniform4fv(l.m, u); gl.uniform1i(l.n, s.mats.length); });
+      } else {
+        // 半徑大的先縮小再糊：結果幾乎一樣，取樣數少非常多。縮放本身帶來的模糊要扣掉
+        let d = 1; while (s.blur / d > 6 && d < 32) d *= 2;
+        for (let k = 2; k <= d; k *= 2) pass(g.copy, w / k, h / k);
+        const v = s.blur * s.blur - (d > 1 ? (d * d - 1) / 12 + d * d / 6 : 0), sig = Math.sqrt(v) / d;
+        pass(g.blur, w / d, h / d, l => { gl.uniform2f(l.step, d / w, 0); gl.uniform1f(l.sig, sig); });
+        pass(g.blur, w / d, h / d, l => { gl.uniform2f(l.step, 0, d / h); gl.uniform1f(l.sig, sig); });
+        if (d > 1) pass(g.copy, w, h);
+      }
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, g.cv.height - h, w, h);                           // 結果固定放在左上角
+    gl.useProgram(g.copy.pr); gl.uniform1f(g.copy.loc.flip, -1);
+    gl.bindTexture(gl.TEXTURE_2D, cur.t); gl.drawArrays(gl.TRIANGLES, 0, 3);
+    return gl.isContextLost() ? null : g.cv;
+  }
+
+  /* ── 沒有 WebGL 時的退路：慢，但結果正確 ─────────────────── */
+  function boxPass(src, dst, n, lines, stride, lineStride, r){
+    const k = 1 / (2 * r + 1);
+    for (let l = 0; l < lines; l++) for (let c = 0; c < 4; c++){
+      const o = l * lineStride + c; let sum = 0;
+      for (let i = 0; i < Math.min(r, n); i++) sum += src[o + i * stride];
+      for (let i = 0; i < n; i++){
+        if (i + r < n) sum += src[o + (i + r) * stride];
+        if (i - r - 1 >= 0) sum -= src[o + (i - r - 1) * stride];
+        dst[o + i * stride] = sum * k;
+      }
+    }
+  }
+  function runCPU(layer, x, w, h, steps){
+    const im = x.getImageData(0, 0, w, h), d = im.data;
+    let a = new Float32Array(d.length);
+    for (let i = 0; i < d.length; i += 4){
+      const k = d[i + 3] / 255; a[i] = d[i] * k; a[i + 1] = d[i + 1] * k; a[i + 2] = d[i + 2] * k; a[i + 3] = d[i + 3];
+    }
+    for (const s of steps){
+      if (s.mats) for (let i = 0; i < a.length; i += 4){
+        const al = a[i + 3]; if (!al) continue;
+        let r = a[i] / al, g = a[i + 1] / al, b = a[i + 2] / al;
+        for (const m of s.mats){
+          const R = clamp01(m[0] * r + m[1] * g + m[2] * b + m[3]), Q = clamp01(m[4] * r + m[5] * g + m[6] * b + m[7]);
+          b = clamp01(m[8] * r + m[9] * g + m[10] * b + m[11]); r = R; g = Q;
+        }
+        a[i] = r * al; a[i + 1] = g * al; a[i + 2] = b * al;
+      } else {
+        let t = new Float32Array(a.length);
+        const wi = Math.sqrt(4 * s.blur * s.blur + 1);               // 三次方框模糊 ≈ 高斯
+        for (let n = 0; n < 3; n++){
+          const r = Math.max(0, Math.round((wi - 1) / 2 + (n - 1) * 0.01));
+          if (!r) continue;
+          boxPass(a, t, w, h, 4, w * 4, r); boxPass(t, a, h, w, w * 4, 4, r);
+        }
+      }
+    }
+    for (let i = 0; i < d.length; i += 4){
+      const k = a[i + 3] > 0 ? 255 / a[i + 3] : 0; d[i] = a[i] * k; d[i + 1] = a[i + 1] * k; d[i + 2] = a[i + 2] * k; d[i + 3] = a[i + 3];
+    }
+    x.putImageData(im, 0, 0);
+    return layer;
+  }
+  const clamp01 = v => v < 0 ? 0 : v > 1 ? 1 : v;
+
+  /* ── 圖層與狀態 ───────────────────────────────────────────── */
+  const layers = new Map();                                          // 尺寸 → 圖層，最近用過的留著
+  function layerFor(w, h){
+    const key = w + 'x' + h; let o = layers.get(key);
+    if (o) layers.delete(key);
+    else {
+      if (layers.size >= 6){ const k = layers.keys().next().value, old = layers.get(k); old.c.width = old.c.height = 1; layers.delete(k); }
+      const c = document.createElement('canvas'); c.width = w; c.height = h;
+      o = { c, x:c.getContext('2d') };
+    }
+    layers.set(key, o);
+    o.x.setTransform(1, 0, 0, 1, 0, 0); o.x.clearRect(0, 0, w, h);
+    return o;
+  }
+  const COPY = ['fillStyle','strokeStyle','lineWidth','lineJoin','lineCap','miterLimit','lineDashOffset','font','textAlign',
+    'textBaseline','direction','letterSpacing','wordSpacing','fontKerning','imageSmoothingEnabled','imageSmoothingQuality'].filter(k => k in P);
+  const F = Symbol('nvFilter'), ST = Symbol('nvFilterStack'), PATH = Symbol('nvFilterPath');
+  const BUCKET = 128;                                                // 圖層尺寸取整，減少重開畫布；也讓縮小 32 倍仍整除
+
+  /** box：使用者座標的 [x0,y0,x1,y1]；null＝不知道範圍，整張處理 */
+  function filtered(ctx, box, paint, native){
+    const f = parse(ctx[F]);
+    if (!f) return native();
+    const W = ctx.canvas.width, H = ctx.canvas.height, M = ctx.getTransform(), p = f.pad;
+    let x0 = -p, y0 = -p, x1 = W + p, y1 = H + p;
+    if (box){
+      const xs = [], ys = [];
+      for (const [x, y] of [[box[0], box[1]], [box[2], box[1]], [box[0], box[3]], [box[2], box[3]]]){
+        xs.push(M.a * x + M.c * y + M.e); ys.push(M.b * x + M.d * y + M.f);
+      }
+      // 畫布外 pad 以內的內容也會被糊進畫面，要一起畫
+      x0 = Math.max(x0, Math.floor(Math.min(...xs)) - p - 1); x1 = Math.min(x1, Math.ceil(Math.max(...xs)) + p + 1);
+      y0 = Math.max(y0, Math.floor(Math.min(...ys)) - p - 1); y1 = Math.min(y1, Math.ceil(Math.max(...ys)) + p + 1);
+    }
+    if (!(x1 > x0 && y1 > y0)) return;
+    const w = Math.ceil((x1 - x0) / BUCKET) * BUCKET, h = Math.ceil((y1 - y0) / BUCKET) * BUCKET;
+    const o = layerFor(w, h), x = o.x;
+    for (const k of COPY) x[k] = ctx[k];
+    x.setLineDash(ctx.getLineDash());
+    const at = m => x.setTransform(m.a, m.b, m.c, m.d, m.e - x0, m.f - y0);
+    at(M); paint(x, at, M);
+    let out = null;
+    try { out = runGL(o.c, w, h, f.steps); } catch(e){ out = null; }
+    if (out) NVENV.filterMode = 'webgl';
+    else {
+      try { x.setTransform(1, 0, 0, 1, 0, 0); out = runCPU(o.c, x, w, h, f.steps); NVENV.filterMode = 'cpu'; }
+      catch(e){ return native(); }                                   // 畫布被汙染，讀不到像素：至少畫得出原圖
+    }
+    N.save.call(ctx);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    N.drawImage.call(ctx, out, 0, 0, w, h, x0, y0, w, h);
+    N.restore.call(ctx);
+  }
+
+  Object.defineProperty(P, 'filter', { configurable:true, enumerable:true,
+    get(){ return this[F] || 'none'; },
+    set(v){ v = String(v || 'none').trim(); this[F] = v === 'none' ? undefined : v; } });
+  P.save = function(){ (this[ST] || (this[ST] = [])).push(this[F]); return N.save.call(this); };
+  P.restore = function(){ const s = this[ST]; if (s && s.length) this[F] = s.pop(); return N.restore.call(this); };
+
+  // 路徑只有一份在原畫布上、拿不出來，所以濾鏡開著時另外記一份，要填色時在圖層重播
+  for (const m of ['beginPath','closePath','moveTo','lineTo','bezierCurveTo','quadraticCurveTo','arc','arcTo','ellipse','rect','roundRect']){
+    if (!N[m]) continue;
+    P[m] = function(...a){
+      if (m === 'beginPath') this[PATH] = undefined;
+      if (this[F] && m !== 'beginPath') (this[PATH] || (this[PATH] = [])).push([m, a, this.getTransform()]);
+      return N[m].apply(this, a);
+    };
+  }
+  for (const m of ['fill','stroke']) P[m] = function(...a){
+    if (!this[F]) return N[m].apply(this, a);
+    const own = a[0] instanceof Path2D, path = this[PATH] || [];
+    filtered(this, null, (x, at, M) => {
+      if (!own){
+        N.beginPath.call(x);
+        for (const [k, args, t] of path){ at(t); N[k].apply(x, args); }
+        at(M);
+      }
+      N[m].apply(x, a);
+    }, () => N[m].apply(this, a));
+  };
+  for (const m of ['fillRect','strokeRect']) P[m] = function(...a){
+    if (!this[F]) return N[m].apply(this, a);
+    const [x, y, w, h] = a, e = m === 'strokeRect' ? this.lineWidth : 0;
+    filtered(this, [Math.min(x, x + w) - e, Math.min(y, y + h) - e, Math.max(x, x + w) + e, Math.max(y, y + h) + e],
+      c => N[m].apply(c, a), () => N[m].apply(this, a));
+  };
+  for (const m of ['fillText','strokeText']) P[m] = function(...a){
+    if (!this[F]) return N[m].apply(this, a);
+    const t = this.measureText(a[0]), e = (m === 'strokeText' ? this.lineWidth * 2 : 0) + 4;
+    const L = t.actualBoundingBoxLeft, R = t.actualBoundingBoxRight, U = t.actualBoundingBoxAscent, D = t.actualBoundingBoxDescent;
+    const box = [L, R, U, D].every(Number.isFinite) ? [a[1] - L - e, a[2] - U - e, a[1] + R + e, a[2] + D + e] : null;
+    filtered(this, box, c => N[m].apply(c, a), () => N[m].apply(this, a));
+  };
+  P.drawImage = function(...a){
+    if (!this[F]) return N.drawImage.apply(this, a);
+    const s = a[0];
+    let [x, y, w, h] = a.length >= 9 ? a.slice(5, 9) : a.slice(1, 5);
+    if (a.length < 5){ w = s.videoWidth || s.naturalWidth || s.displayWidth || s.width; h = s.videoHeight || s.naturalHeight || s.displayHeight || s.height; }
+    filtered(this, [Math.min(x, x + w), Math.min(y, y + h), Math.max(x, x + w), Math.max(y, y + h)],
+      c => N.drawImage.apply(c, a), () => N.drawImage.apply(this, a));
+  };
+  try { NVENV.filterMode = openGL() ? 'webgl' : 'cpu'; } catch(e){ glDead = true; NVENV.filterMode = 'cpu'; }
+})();
+
+/** 需要替代做法的項目；空陣列＝功能齊全，一切照舊 */
+function envFallbacks(){
+  const out = [];
+  if (!NVENV.nativeFilter) out.push('畫面效果改用內建濾鏡');
+  if (!NVENV.audioEncoder) out.push('聲音改用內建編碼器');
+  if (!NVENV.imageDecoder) out.push('動畫改用逐格解碼');
+  if (!NVENV.savePicker) out.push('存檔改用瀏覽器下載');
+  return out;
 }
 
 </script>
@@ -10489,6 +10849,40 @@ function compatibilityWorker(){
     }catch(err){self.postMessage({type:'error',message:String(err.message||err),log:logs.join('\n')})}
   };
 }
+/* 沒有 AudioEncoder 的瀏覽器：把混好的聲音編成 AAC，跟已編好的影像合成一個 MP4（影像不重編） */
+function aacWorker(){
+  self.onmessage=async e=>{
+    const logs=[];
+    try{
+      const ff=await createFFmpegCore({wasmBinary:e.data.wasm});
+      ff.setLogger(o=>{logs.push(o.message);if(logs.length>12)logs.shift()});
+      ff.FS.mkdir('/input');
+      ff.FS.mount(ff.FS.filesystems.WORKERFS,{files:[new File([e.data.video],'v.mp4'),new File([e.data.pcm],'a.raw')]},'/input');
+      const rc=ff.exec('-i','/input/v.mp4','-f','f32le','-ar',String(e.data.rate),'-ac','2','-i','/input/a.raw',
+        '-map','0:v:0','-map','1:a:0','-c:v','copy','-c:a','aac','-b:a','192k','-movflags','+faststart','/output.mp4');
+      if(rc!==0)throw new Error('AAC encode failed ('+rc+') '+logs.join(' | '));
+      const bytes=ff.FS.readFile('/output.mp4');
+      self.postMessage({bytes},[bytes.buffer]);
+    }catch(err){self.postMessage({error:String(err&&err.message||err)})}
+  };
+}
+async function addAacTrack(video,pcm,signal){
+  const asset=await loadCompatAssets();
+  if(signal.aborted)throw new Error('__cancel__');
+  const l=pcm.getChannelData(0),r=pcm.numberOfChannels>1?pcm.getChannelData(1):l,both=new Float32Array(l.length*2);
+  for(let i=0;i<l.length;i++){both[i*2]=l[i];both[i*2+1]=r[i]}
+  const url=URL.createObjectURL(new Blob([asset.core+'\n('+aacWorker.toString()+')();'],{type:'text/javascript'}));
+  const w=new Worker(url);
+  try{
+    return await new Promise((resolve,reject)=>{
+      signal.addEventListener('abort',()=>reject(new Error('__cancel__')),{once:true});
+      w.onerror=e=>reject(new Error(e.message||'Worker failed'));
+      w.onmessage=e=>e.data.error?reject(new Error(e.data.error)):resolve(new Blob([e.data.bytes],{type:'video/mp4'}));
+      const wasm=asset.bytes.slice();
+      w.postMessage({wasm,video,pcm:new Blob([both]),rate:pcm.sampleRate},[wasm.buffer]);
+    });
+  }finally{w.terminate();URL.revokeObjectURL(url)}
+}
 function releaseCompatResult(){
   if(COMPAT.url)URL.revokeObjectURL(COMPAT.url);
   COMPAT.url=null;COMPAT.result=null;
@@ -10758,17 +11152,55 @@ function gifFallback(data,w,h){
   return {frameCount:frames.length,decode};
 }
 
+// Safari 沒有 ImageDecoder。動態 WebP 的每一格（ANMF）本身就是完整的靜態影像，
+// 補上檔頭交給瀏覽器解壓，再照位置、混合與清除規則合成，跟上面的 GIF 同一套做法。
+function webpFallback(data,w,h){
+  const src=new Uint8Array(data), view=new DataView(data), frames=[];
+  const u24=p=>src[p]|(src[p+1]<<8)|(src[p+2]<<16);
+  const tagAt=p=>String.fromCharCode(...src.subarray(p,p+4));
+  for (let p=12;p+8<=src.length;){
+    const size=view.getUint32(p+4,true), at=p+8;
+    if (at+size>src.length) break;
+    if (tagAt(p)==='ANMF' && size>16){
+      frames.push({x:u24(at)*2,y:u24(at+3)*2,fw:u24(at+6)+1,fh:u24(at+9)+1,ms:u24(at+12),
+        flags:src[at+15],body:src.subarray(at+16,at+size)});
+      if (frames.length*w*h*4>GIF_ASSET_LIMIT)
+        throw new Error(L('GIF 動畫太大，請縮小尺寸或縮短動畫後再匯入。'));
+    }
+    p=at+size+(size&1);
+  }
+  let ctx;
+  async function decode(i){
+    if (!ctx){
+      const canvas=document.createElement('canvas');
+      canvas.width=w; canvas.height=h; ctx=canvas.getContext('2d');
+    }
+    const {x,y,fw,fh,ms,flags,body}=frames[i];
+    const head=new Uint8Array(30), hv=new DataView(head.buffer), put=(s,p)=>{for(let k=0;k<4;k++)head[p+k]=s.charCodeAt(k)};
+    put('RIFF',0); hv.setUint32(4,22+body.length,true); put('WEBP',8); put('VP8X',12); hv.setUint32(16,10,true);
+    head[20]=16;                                          // 帶透明度
+    for (let k=0;k<3;k++){ head[24+k]=((fw-1)>>(8*k))&255; head[27+k]=((fh-1)>>(8*k))&255; }
+    const patch=await createImageBitmap(new Blob([head,body],{type:'image/webp'}));
+    try {
+      if (flags&2) ctx.clearRect(x,y,fw,fh);              // 不混合：直接取代這一塊
+      ctx.drawImage(patch,x,y);
+      const bitmap=await createImageBitmap(ctx.canvas);
+      if (flags&1) ctx.clearRect(x,y,fw,fh);
+      return {bitmap,duration:ms>0 ? ms*1000 : 100000};
+    } finally { patch.close(); }
+  }
+  return {frameCount:frames.length,decode};
+}
+
 async function decodeOverlayGif(file, epoch = _gifEpoch){
   // 看檔頭，不只看副檔名：專案重新綁定後 MIME 可能是空的。
   const sig = new Uint8Array(await file.slice(0, 30).arrayBuffer());
   const magic = String.fromCharCode(...sig.subarray(0, 6));
   // 動態 WebP（VP8X 且帶動畫旗標）也走同一條逐格路徑，保留半透明邊緣。
-  // 沒有 ImageDecoder 的環境（例如區網 HTTP）就當成靜態圖片，不另寫解碼器。
+  // 沒有 ImageDecoder 的環境（Safari、區網 HTTP）改用 webpFallback。
   const riff = String.fromCharCode(...sig.subarray(0, 4)), webp = String.fromCharCode(...sig.subarray(8, 16));
   const animWebp = riff === 'RIFF' && webp === 'WEBPVP8X' && (sig[20] & 2) !== 0;
-  if (animWebp){
-    if (typeof ImageDecoder === 'undefined' || !(await ImageDecoder.isTypeSupported('image/webp'))) return null;
-  } else if (magic !== 'GIF87a' && magic !== 'GIF89a') return null;
+  if (!animWebp && magic !== 'GIF87a' && magic !== 'GIF89a') return null;
   const type = animWebp ? 'image/webp' : 'image/gif';
   const w = animWebp ? 1 + (sig[24] | (sig[25] << 8) | (sig[26] << 16)) : sig[6] | (sig[7] << 8);
   const h = animWebp ? 1 + (sig[27] | (sig[28] << 8) | (sig[29] << 16)) : sig[8] | (sig[9] << 8);
@@ -10785,7 +11217,7 @@ async function decodeOverlayGif(file, epoch = _gifEpoch){
       decoder = new ImageDecoder({ data, type, preferAnimation:true });
       await Promise.all([decoder.tracks.ready, decoder.completed]);
       track = decoder.tracks.selectedTrack;
-    } else track = gifFallback(data,w,h);
+    } else track = (animWebp ? webpFallback : gifFallback)(data,w,h);
     check();
     if (!track || !track.frameCount) throw new Error(L('GIF 沒有可讀取的畫格。'));
     bytes = w * h * 4 * track.frameCount;
@@ -19523,11 +19955,15 @@ function checkSupport(){
   $('#verTag').textContent = VER;
   $('#verDate').textContent = VER_DATE;
   if (typeof VideoEncoder === 'undefined'){
-    b.textContent = '⚠ 此瀏覽器不支援 WebCodecs，無法匯出（請用 Chrome / Edge）';
+    b.textContent = '⚠ 此瀏覽器不支援 WebCodecs，無法匯出（請用 Chrome / Edge，或 Safari 26 以上）';
     b.style.color = 'var(--error-text)'; b.style.borderColor = 'var(--danger)';
     $('#btnExport').disabled = true;
   } else {
-    b.textContent = 'WebCodecs 就緒 · 影片不會離開這台電腦';
+    // 自動偵測的結果：功能齊全就維持原本那句，有用到替代做法才註明
+    const alt = NVENV.nativeFilter ? [] : envFallbacks();
+    b.textContent = !alt.length ? 'WebCodecs 就緒 · 影片不會離開這台電腦'
+      : NVENV.safari ? '已啟用 Safari 相容模式 · 影片不會離開這台電腦' : '已啟用相容模式 · 影片不會離開這台電腦';
+    if (alt.length) b.title = alt.map(L).join('\n');
     b.style.color = 'var(--ok)'; b.style.borderColor = 'var(--ok-line)';
   }
 }
@@ -21336,6 +21772,17 @@ async function deserialize(st, blobs){
 }
 
 /* ── 存 / 讀 / 刪 ──────────────────────────────────────────── */
+/** 存一份素材。Safari（無痕視窗等）有時不讓 IndexedDB 直接存 File，改存位元組再試一次 */
+async function putMedia(db, key, f){
+  const rec = { key, name: f.name, size: f.size, type: f.type };
+  try { await req(tx(db, 'media', 'readwrite').put({ ...rec, blob: f })); }
+  catch(e){
+    if (NVENV.nativeFilter || e.name === 'QuotaExceededError') throw e;
+    const buf = await f.arrayBuffer();              // 先讀完再開交易，等待期間交易會自己結束
+    await req(tx(db, 'media', 'readwrite').put({ ...rec, buf, mod: f.lastModified }));
+  }
+}
+
 async function projSave(asNew){
   const name = (asNew || !_curProj)
     ? (prompt('專案名稱', _curProj ? _curProj.name + ' 複本' : '未命名專案') || '').trim()
@@ -21348,6 +21795,7 @@ async function projSave(asNew){
   $('#mCancel').classList.add('hide');      // 存檔中途取消會留下半套資料，不給取消
   try {
     const db = await idb();
+    if (NVENV.safari) try { await navigator.storage.persist(); } catch(e){}
     // 素材本體：已經存過的就跳過
     let i = 0, saved = 0, bytes = 0;
     for (const [key, f] of files){
@@ -21355,7 +21803,7 @@ async function projSave(asNew){
       mProg(i / files.size * 85, `檢查素材 ${i} / ${files.size}　${f.name}`);
       const has = await req(tx(db, 'media', 'readonly').get(key));
       if (!has){
-        await req(tx(db, 'media', 'readwrite').put({ key, blob: f, name: f.name, size: f.size, type: f.type }));
+        await putMedia(db, key, f);
         saved++; bytes += f.size;
       }
     }
@@ -21368,7 +21816,9 @@ async function projSave(asNew){
     updateProjBar();
     mDone('已儲存', name,
       `素材 ${files.size} 個（新增 ${saved} 個，${(bytes/1048576).toFixed(1)} MB）<br>` +
-      `<span style="color:var(--fg3)">同一個檔案跨專案只會存一份，下次儲存會更快。</span>`);
+      `<span style="color:var(--fg3)">同一個檔案跨專案只會存一份，下次儲存會更快。</span>` +
+      // Safari 會自動清掉一陣子沒開的網站資料，這裡存的專案不能當唯一備份
+      (NVENV.safari ? `<br><br><span style="color:var(--warn)">Safari 可能會自動清除久未開啟的網站資料。重要專案請用「開啟」→「匯出專案檔」另存一份。</span>` : ''));
   } catch(e){
     mDone('儲存失敗', '', `<span style="color:var(--danger)">${esc(e.message || e)}</span>` +
       `<br><br><span style="color:var(--fg3)">瀏覽器儲存空間可能不足。可以先刪掉用不到的專案再試。</span>`);
@@ -21394,7 +21844,7 @@ async function projOpen(id){
       i++;
       mProg(i / Math.max(1, rec.keys.length) * 70, `載入素材 ${i} / ${rec.keys.length}`);
       const m = await req(tx(db, 'media', 'readonly').get(k));
-      if (m) blobs.set(k, m.blob);
+      if (m) blobs.set(k, m.blob || new File([m.buf], m.name, { type: m.type, lastModified: m.mod }));
     }
     mProg(80, '重建時間軸…');
     const missing = await deserialize(rec.state, blobs);
@@ -23512,6 +23962,13 @@ async function probe(){
     return out;
   }
 
+  // Safari 16.4～18 有 VideoEncoder、沒有 AudioEncoder：影像照常硬體編碼，
+  // 聲音最後交給內建的 ffmpeg（影片相容工具同一份）編成 AAC 併進去
+  if (out.video && !NVENV.audioEncoder){
+    out.container = 'mp4'; out.aacLater = true;
+    return out;
+  }
+
   // 退路：VP9 + Opus → WebM
   const vp9 = { codec:'vp09.00.10.08', width:w, height:h, bitrate:br, framerate:fps,
                 hardwareAcceleration:'prefer-hardware' };
@@ -23740,6 +24197,7 @@ async function diagReport(){
   const say = x => out.push(x);
   say(`NiVedit_Pro ${VER}`);
   say(`瀏覽器 ${navigator.userAgent}`);
+  say(`功能 濾鏡=${NVENV.filterMode} AudioEncoder=${NVENV.audioEncoder} ImageDecoder=${NVENV.imageDecoder} 另存視窗=${NVENV.savePicker} 資料夾=${NVENV.dirPicker}`);
   say(`來源 ${location.protocol}  WebCodecs=${typeof VideoEncoder !== 'undefined'}`);
   say(`專案 ${A.proj.w}x${A.proj.h} ${A.proj.fps}fps fit=${A.proj.fit} ` +
       `轉場=${A.clips.map(c=>clipMode(c)).join('/')} 總長=${totalDur().toFixed(2)}s ` +
@@ -24347,7 +24805,7 @@ async function buildAudio(total){
 async function startExport(){
   if (A.exporting) return;
   if (!A.clips.length){ toast('先加入影片再匯出', true); return; }
-  if (typeof VideoEncoder === 'undefined'){ toast('這個瀏覽器不支援 WebCodecs，請改用 Chrome 或 Edge', true); return; }
+  if (typeof VideoEncoder === 'undefined'){ toast('這個瀏覽器不支援 WebCodecs，請改用 Chrome、Edge，或 Safari 26 以上', true); return; }
 
   const total = totalDur();
   if (total < 0.1){ toast('影片長度太短', true); return; }
@@ -24393,7 +24851,7 @@ async function startExport(){
 
     /* 1) 音訊先做，因為要在建立 muxer 前知道有沒有音軌 */
     let pcm = null;
-    if (cap.audio){
+    if (cap.audio || cap.aacLater){
       mProg(2, '混音中…');
       pcm = await buildAudio(total);
     }
@@ -24647,7 +25105,16 @@ async function startExport(){
     mProg(98, '封裝檔案…');
     muxer.finalize();
     const ext = isMp4 ? 'mp4' : 'webm';
-    const blob = new Blob([target.buffer], { type: isMp4 ? 'video/mp4' : 'video/webm' });
+    let blob = new Blob([target.buffer], { type: isMp4 ? 'video/mp4' : 'video/webm' });
+    if (cap.aacLater){
+      mProg(98, '正在載入聲音編碼工具（首次約 43 MB）…');
+      try { blob = await addAacTrack(blob, pcm, decodeAbort.signal); cap.audio = true; }
+      catch(e){
+        if (cancelExport) throw new Error('__cancel__');
+        console.warn('[aac]', e);
+        cap.note = '聲音編碼工具無法使用，這次匯出「沒有聲音軌」。請更新到 Safari 26 以上，或改用 Chrome / Edge。';
+      }
+    }
     const name = `NiVedit_Pro_${new Date().toISOString().slice(0,19).replace(/[:T-]/g,'').slice(0,14)}.${ext}`;
 
     const mb = (blob.size / 1048576).toFixed(1);
